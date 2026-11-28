@@ -137,8 +137,11 @@ public class MainActivity extends Activity {
       // A post extraction counts from its last progress (it may legitimately run for many minutes).
       if (linkedinPollBusy && linkedinBusyJob != null && System.currentTimeMillis() - linkedinBusySince > (linkedinBusyJob.equals(liProgressJob) ? 600_000 : 240_000)) {
         String stuck = linkedinBusyJob;
-        liDeleteJobFiles(stuck);
-        finishLinkedInJob(stuck, null, "Interrupted on the phone: no confirmed result. Check the LinkedIn conversation before trying again.");
+        if (stuck.equals(liProgressJob)) liFinishWithBatches(stuck, "no progress for 10 minutes; the people read were saved in batches");
+        else {
+          liDeleteJobFiles(stuck);
+          finishLinkedInJob(stuck, null, "Interrupted on the phone: no confirmed result. Check the LinkedIn conversation before trying again.");
+        }
       }
       if (!linkedinPollBusy && RelayClient.token(MainActivity.this) != null) {
         linkedinPollBusy = true;
@@ -1544,6 +1547,7 @@ public class MainActivity extends Activity {
           final int seen = now, page = pages;
           ui.post(() -> {
             liReactionsRead = Math.max(liReactionsRead, seen); liStage = "reaction_native";
+            linkedinBusySince = System.currentTimeMillis();  // the app's own reading is progress: no watchdog
             liDrawCounts();
             try { liUploadProgress(id, liLastSnapshot, new JSONObject().put("stage", "reaction_native").put("reactionsRead", seen).put("expectedTotal", expected > 0 ? expected : JSONObject.NULL).put("page", page).put("beat", page)); } catch (Exception ignored) {}
           });
@@ -1563,6 +1567,11 @@ public class MainActivity extends Activity {
   }
 
   private void liFinishNativeIfStuck(String id) {
+    liFinishWithBatches(id, "the LinkedIn page stayed frozen in the background; the people read were saved in batches");
+  }
+
+  /** Ends a post extraction with everything read so far: last snapshot (comments) + people already saved in batches. */
+  private void liFinishWithBatches(String id, String why) {
     if (!id.equals(liProgressJob) || liFinishedJobs.contains(id)) return;
     JSONObject partial;
     try {
@@ -1572,7 +1581,7 @@ public class MainActivity extends Activity {
       JSONObject rx = partial.optJSONObject("reactions"); if (rx == null) { rx = new JSONObject(); partial.put("reactions", rx); }
       rx.put("fastRead", liNativeDone); if (liReactionsTotal > 0) rx.put("expectedTotal", liReactionsTotal);
       rx.put("people", new JSONArray()); rx.put("complete", false); rx.put("partial", true);
-      partial.put("finishedByApp", "the LinkedIn page stayed frozen in the background; the people read were saved in batches");
+      partial.put("finishedByApp", why);
     } catch (Exception e) { partial = new JSONObject(); }
     final JSONObject res = partial;
     liUploadWorker.execute(() -> { liFlushBatches(id); ui.post(() -> finishLinkedInJob(id, res, null)); });
@@ -1719,7 +1728,11 @@ public class MainActivity extends Activity {
       linkedinWeb.evaluateJavascript("(function(){var R=window.__cmgLiRuns,L=window.__cmgLi;if(L&&L.runPoll)return L.runPoll(R," + q + ",300);var v=R&&R[" + q + "];if(!v)return JSON.stringify({lost:true});if(v.done)delete R[" + q + "];return JSON.stringify(v);})()", raw -> {
         try {
           JSONObject v = new JSONObject(new JSONArray("[" + raw + "]").getString(0));
-          if (v.optBoolean("lost")) { cb.done(null, "The LinkedIn page changed while it was being read"); return; }
+          if (v.optBoolean("lost")) {
+            // The page reloaded or navigated (a link, LinkedIn itself): a post extraction keeps what it read.
+            if (id.equals(liProgressJob) && (liLastSnapshot != null || (liLastPeople != null && liLastPeople.length() > 0))) { liFinishWithBatches(id, "the LinkedIn page changed during the read; what was read is kept"); return; }
+            cb.done(null, "The LinkedIn page changed while it was being read"); return;
+          }
           if (id.equals(liProgressJob)) { liAddPeople(v.optJSONArray("fresh")); liQueuedInPage = v.optInt("queued", 0); if (v.optJSONObject("snapshot") != null) liLastSnapshot = v.optJSONObject("snapshot"); }
           JSONObject pp = v.optJSONObject("partial");
           JSONObject fr = pp == null ? null : pp.optJSONObject("fastReq");

@@ -28,9 +28,10 @@ export async function POST(req:NextRequest){
    const result=data.result&&typeof data.result==='object'&&counts?{...data.result,progress:counts}:data.result;
    return NextResponse.json(await saveLinkedInProgress(device.id,data.id,result));
   }
-  const ok=await finishLinkedIn(device.id,data.id,data.result,data.error);
+  const fin=await finishLinkedIn(device.id,data.id,data.result,data.error);
+  const ok=fin!==false;
   // A post extraction gets its report now: the app shows the link (open, save as HTML).
-  const rep=ok&&!data.error?await buildJobReport(device.user_id,data.id).catch(()=>undefined):undefined;
+  const rep=fin==='done'?await buildJobReport(device.user_id,data.id).catch(()=>undefined):undefined;
   return NextResponse.json({ok,...(rep?{reportUrl:rep.url,...(rep.file?{reportFile:rep.file}:{})}:{})},{status:ok?200:409});
  }catch(e){return NextResponse.json({error:e instanceof Error?e.message:'Unavailable'},{status:503});}
 }

@@ -946,6 +946,9 @@
         var root2 = scope.closest('[role=dialog],[aria-modal=true],dialog[open]') || document.body;
         var ex = controls(root2).filter(function (e) {
           if (!vis(e) || isOverflow(e) || done.has(e)) return false;
+          // Never a link to another page: the read would be lost with the page.
+          var ln = e.closest && e.closest('a[href]');
+          if (ln && !/^(#|javascript:)/i.test(attr(ln, 'href') || '')) return false;
           var t = (ownText(e) || label(e) || '').trim();
           return /^\d[\d\s.,]*\s+(commentaires?|comments?|comentarios?|kommentare?)$/i.test(t) || (/^(voir plus|see more|show more|afficher plus|mostrar m[aá]s|mehr anzeigen)$/i.test(t) && !inCommentBlock(e, scope) && !(e.closest && e.closest('[class*="update-components-text"],[class*="feed-shared-inline-show-more"]')));
         })[0];
