@@ -191,14 +191,23 @@ export async function claimLinkedIn(userId:string,deviceId:string){
  return rows[0]??null;
 }
 /** Ends a job; its payload (which may hold a temporary file link) is cleared at the same time, except a server follow-up step. */
-export async function finishLinkedIn(deviceId:string,id:string,result:unknown,error?:string){
+export async function finishLinkedIn(deviceId:string,id:string,result:unknown,error?:string):Promise<false|'done'|'error'>{
  if(!/^[0-9a-f-]{36}$/i.test(id))return false;
  // A server follow-up step ("next": read the chosen post after a company page) survives; the rest is cleared.
  const cur=await sb<Array<{payload:Record<string,string>|null;user_id:string;operation:string}>>('/rest/v1/cmg_linkedin_jobs?id=eq.'+id+'&device_id=eq.'+deviceId+'&status=eq.claimed&select=payload,user_id,operation').catch(()=>[]);
  const keep=cur[0]?.payload&&typeof cur[0].payload.next==='string'?{next:cur[0].payload.next}:{};
  if(cur[0]&&cur[0].operation==='post_comments'&&result&&typeof result==='object')result=mergeReactionPeople(result,await takeSavedPeople(cur[0].user_id,id));
+ else if(cur[0]&&cur[0].operation==='post_comments'&&error){
+  // The phone gave up (watchdog, page lost) but people were already saved in batches: keep them as a
+  // partial result instead of an error that throws the read away.
+  const saved=await takeSavedPeople(cur[0].user_id,id);
+  if(saved.length){
+   result=mergeReactionPeople({status:'partial',interruptedBy:error.slice(0,300),reactions:{status:'partial',partial:true,complete:false,people:[]}},saved);
+   error=undefined;
+  }
+ }
  const rows=await sb<Array<{id:string}>>('/rest/v1/cmg_linkedin_jobs?id=eq.'+id+'&device_id=eq.'+deviceId+'&status=eq.claimed',{method:'PATCH',body:JSON.stringify(error?{status:'error',error:error.slice(0,1500),result:result??null,payload:keep,completed_at:new Date().toISOString()}:{status:'done',result,payload:keep,completed_at:new Date().toISOString()}),prefer:'return=representation'});
- return rows.length>0;
+ return rows.length>0?(error?'error':'done'):false;
 }
 
 /** Five-minute, owner-scoped image link; only storage paths returned by claimed jobs are accepted. */
