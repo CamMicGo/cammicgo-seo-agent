@@ -345,6 +345,26 @@ test('fixture: a LinkedIn error pop-up over the page is closed, a full error pag
   assert.equal(r2.diagnostics.page.errorPage,true);
 });
 
+test('unit: reaction addresses probed by the app come from the post ids only', ()=>{
+  const html='<!doctype html><html><body><main><article data-id="urn:li:comment:(ugcPost:7530931808280948736,7531672486694932481)">x</article></main></body></html>';
+  const {li}=page('','https://www.linkedin.com/feed/update/urn:li:activity:7530931811674181633/',{html});
+  const p=li._test.reactionProbes({postUrl:'https://www.linkedin.com/feed/update/urn:li:activity:7530931811674181633/'});
+  assert.ok(p.length>=2&&p.length<=6);
+  assert.ok(p.every((u:string)=>u.startsWith('https://www.linkedin.com/voyager/api/')&&/[?&]start=0/.test(u)&&/[?&]count=10/.test(u)));
+  assert.ok(p.some((u:string)=>u.includes(encodeURIComponent('urn:li:activity:7530931811674181633'))));
+  assert.ok(p.some((u:string)=>u.includes(encodeURIComponent('urn:li:ugcPost:7530931808280948736'))));
+});
+
+test('fixture: comments still missing → the comment counter is clicked once and the rest of the list is read', async ()=>{
+  const extra=`<article id="hid2" hidden class="comments-comment-entity" data-id="urn:li:comment:(activity:7322222222222222222,7499999999999999998)"><a href="https://www.linkedin.com/in/zoe-late/"><img src="https://media.licdn.com/dms/image/v2/zoe/profile-displayphoto/0.jpg" alt="View Zoe Late’s profile"></a><div class="comments-comment-meta"><a href="https://www.linkedin.com/in/zoe-late/"><span>Zoe Late</span></a><div>Analyst</div><time>1h</time></div><div class="comments-comment-item__main-content" dir="ltr">Shown after the counter.</div><div><button aria-label="React Like to Zoe’s comment">Like</button><button aria-label="Reply to Zoe’s comment">Reply</button></div></article>`;
+  const html=fixture('post-comments-desktop-en.html').replace('<button aria-label="7 comments on Alice Martin’s post">7 comments</button>','<button aria-label="8 comments on Alice Martin’s post" onclick="document.getElementById(\'hid2\').hidden=false">8 comments</button>').replace('<div id="more-slot"></div>','<div id="more-slot"></div>'+extra);
+  const {w,li}=page('','https://www.linkedin.com/feed/update/urn:li:activity:7322222222222222222/',{html});
+  const r=await li.readComments({postUrl:'https://www.linkedin.com/feed/update/urn:li:activity:7322222222222222222/'});
+  assert.ok(r.comments.some((c:Li)=>c.author==='Zoe Late'),JSON.stringify(r.comments.map((c:Li)=>c.author)));
+  assert.equal(r.comments.length,8);
+  noForbiddenClicks(w);
+});
+
 test('fixture: reactions never claim completeness when LinkedIn lists fewer people than it counts', async ()=>{
   const {li}=page('post-reactions-fr.html','https://www.linkedin.com/feed/update/urn:li:activity:7333333333333333333/',{before:w=>{w.__hiddenReactors=1;}});
   const r=await li.readReactions({});

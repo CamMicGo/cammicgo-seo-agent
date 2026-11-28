@@ -911,7 +911,7 @@
   function stopRequested() { return !!window.__cmgLiStop; }
   async function expandComments(scope, maxRounds, progress, expected) {
     var done = typeof WeakSet !== 'undefined' ? new WeakSet() : { has: function () { return false; }, add: function () {} };
-    var clicks = 0, stable = 0, last = -1, collected = {}, retries = new WeakMap();
+    var clicks = 0, stable = 0, last = -1, collected = {}, retries = new WeakMap(), extra = 0;
     function capture() { invalidate(); readCommentsNow(scope).forEach(function(c){ collected[c.key] = c; }); return Object.keys(collected).length; }
     for (var round = 0; round < maxRounds; round++) {
       if (stopRequested()) break;  // "Stop and build the report" on the phone or linkedin_job_stop
@@ -940,6 +940,17 @@
       // towards giving up on it.
       if (clicked && n > nBefore) retries.set(clicked, 0);
       if (progress) progress({ stage: 'comments', commentsVisible: n, commentsExpected: expected == null ? null : expected, expandClicks: clicks, beat:round });
+      if (n === last && !targets.length && expected != null && n < expected && extra < 3) {
+        // Still short of LinkedIn's count with nothing left to click: the comment counter ("67 commentaires")
+        // opens the whole list on some layouts, and a bare "Voir plus" under the list loads the next ones.
+        var root2 = scope.closest('[role=dialog],[aria-modal=true],dialog[open]') || document.body;
+        var ex = controls(root2).filter(function (e) {
+          if (!vis(e) || isOverflow(e) || done.has(e)) return false;
+          var t = (ownText(e) || label(e) || '').trim();
+          return /^\d[\d\s.,]*\s+(commentaires?|comments?|comentarios?|kommentare?)$/i.test(t) || (/^(voir plus|see more|show more|afficher plus|mostrar m[aá]s|mehr anzeigen)$/i.test(t) && !inCommentBlock(e, scope) && !(e.closest && e.closest('[class*="update-components-text"],[class*="feed-shared-inline-show-more"]')));
+        })[0];
+        if (ex) { extra++; done.add(ex); if (safeClick(clickable(ex), 'expand_comments')) { clicks++; stable = 0; last = n; await waitFor(function () { invalidate(); return readCommentsNow(scope).some(function (c) { return !collected[c.key]; }); }, 5000, 500); capture(); continue; } }
+      }
       if (n === last && !targets.length) { if (++stable >= (expected != null && n < expected ? 6 : 2)) break; } else stable = 0;
       last = n;
     }
@@ -1337,6 +1348,25 @@
   function apiDaySave(v) { try { localStorage.setItem('cmgLiApiDay', JSON.stringify(v)); } catch (e) { /* off */ } }
   var API_LIMITS = { postsPerDay: 6, peoplePerDay: 8000 };
   /** Asks for the next pieces of the reaction list the way the page did. Returns what happened. */
+  /** LinkedIn's reaction-list addresses for this post (the post's activity and ugcPost ids), first page of 10. */
+  function reactionProbes(o) {
+    var ids = [];
+    var add = function (u) { if (u && ids.indexOf(u) < 0) ids.push(u); };
+    var m = String(o.postUrl || location.href).match(/urn(?::|%3A)li(?::|%3A)(activity|ugcPost|share)(?::|%3A)(\d{10,})/i);
+    if (m) add('urn:li:' + m[1] + ':' + m[2]);
+    // The ugcPost id shows in the comment ids of the page: urn:li:comment:(ugcPost:123,456).
+    var html = document.body ? document.body.innerHTML.slice(0, 3000000) : '';
+    var u = html.match(/(?:urn:li:|\()ugcPost:(\d{10,})/);
+    if (u) add('urn:li:ugcPost:' + u[1]);
+    if (!ids.length) return [];
+    var out = [];
+    ids.forEach(function (urn) {
+      var e = encodeURIComponent(urn);
+      out.push('https://www.linkedin.com/voyager/api/voyagerSocialDashReactions?decorationId=com.linkedin.voyager.dash.deco.social.ReactionsByTypeWithProfileActions-13&count=10&q=reactionType&start=0&threadUrn=' + e);
+      out.push('https://www.linkedin.com/voyager/api/feed/reactions?count=10&q=reactionType&start=0&threadUrn=' + e);
+    });
+    return out.slice(0, 6);
+  }
   async function apiReadReactions(people, expected, progress) {
     var T = window.__cmgLiTap, req = T && T.reactions;
     if (!req) return { used: false, reason: 'no_request_seen' };
@@ -1477,16 +1507,21 @@
       await waitFor(function () { return window.__cmgLiTap && window.__cmgLiTap.reactions; }, 4000, 300);
       if (!(window.__cmgLiTap && window.__cmgLiTap.reactions)) { (scrollers(root)[0] || root).scrollTop += 2000; await waitFor(function () { return window.__cmgLiTap && window.__cmgLiTap.reactions; }, 5000, 300); }
       var T0 = window.__cmgLiTap;
-      if (o.nativeFast === true && T0 && T0.reactions) {
+      // No request seen (the list is not drawn while the app is in the background, or LinkedIn preloaded
+      // it): the app tries LinkedIn's reaction addresses itself for this post, one request each.
+      var probe = o.nativeFast === true && !(T0 && T0.reactions) ? reactionProbes(o) : null;
+      if (o.nativeFast === true && ((T0 && T0.reactions) || (probe && probe.length))) {
+        if (!(T0 && T0.reactions)) T0 = { reactions: { url: probe[0], headers: { 'x-restli-protocol-version': '2.0.0', accept: 'application/vnd.linkedin.normalized+json+2.1' } } };
         // The app itself asks for the pieces (it keeps going when Android freezes this page in the
         // background) and saves the people on the server; this page waits for its answer.
         var h0 = {}; Object.keys(T0.reactions.headers || {}).forEach(function (k) { h0[k] = T0.reactions.headers[k]; });
         if (!Object.keys(h0).some(function (k) { return /^csrf-token$/i.test(k); })) { var js0 = (document.cookie.match(/JSESSIONID="?([^";]+)/) || [])[1]; if (js0) h0['csrf-token'] = js0; }
         window.__cmgLiNativeDone = null;
-        if (progress) progress({ stage: 'reaction_native', expectedTotal: expectedTotal, reactionsRead: Object.keys(people).length, fastReq: { url: T0.reactions.url, headers: h0 } }, Object.keys(people).map(function (k) { return people[k]; }));
+        if (progress) progress({ stage: 'reaction_native', expectedTotal: expectedTotal, reactionsRead: Object.keys(people).length, fastReq: probe ? { url: T0.reactions.url, headers: h0, probe: probe } : { url: T0.reactions.url, headers: h0 } }, Object.keys(people).map(function (k) { return people[k]; }));
         var waitedFrom = Date.now();
         while (!window.__cmgLiNativeDone && !stopRequested() && Date.now() - waitedFrom < 45 * 60000) await sleep(1000);
-        fast = Object.assign({ used: true, native: true }, window.__cmgLiNativeDone || { reason: stopRequested() ? 'stopped' : 'no_answer' });
+        fast = Object.assign({ used: true, native: true, probed: !!probe }, window.__cmgLiNativeDone || { reason: stopRequested() ? 'stopped' : 'no_answer' });
+        if (fast.reason === 'no_api') fast.used = false;
       } else fast = await apiReadReactions(people, expectedTotal, progress2);
       perTab.push(Object.assign({ tab: 'fast' }, fast, { total: fast.native ? fast.total : Object.keys(people).length }));
     }
@@ -1717,6 +1752,6 @@
     readPostFull: pub(readPostFull),
     findProfile: pub(findProfile),
     fit: fit,
-    _test: { apiPeople: apiPeople, apiReadReactions: apiReadReactions, installTap: installTap, actionKind: actionKind, isOverflow: isOverflow, refusal: refusal, safeClick: safeClick, classifyReaction: classifyReaction, parseCount: parseCount, reactionTotal: reactionTotal, cleanName: cleanName, urnFromString: urnFromString, clickLog: clickLog, matchScore: matchScore, samePost: samePost, mergePosts: mergePosts, cleanPostText: cleanPostText, postKey: postKey },
+    _test: { reactionProbes: reactionProbes, apiPeople: apiPeople, apiReadReactions: apiReadReactions, installTap: installTap, actionKind: actionKind, isOverflow: isOverflow, refusal: refusal, safeClick: safeClick, classifyReaction: classifyReaction, parseCount: parseCount, reactionTotal: reactionTotal, cleanName: cleanName, urnFromString: urnFromString, clickLog: clickLog, matchScore: matchScore, samePost: samePost, mergePosts: mergePosts, cleanPostText: cleanPostText, postKey: postKey },
   };
 })();

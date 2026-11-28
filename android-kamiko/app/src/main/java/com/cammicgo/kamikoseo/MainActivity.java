@@ -1454,18 +1454,58 @@ public class MainActivity extends Activity {
    * same piece size, 2-4 s apart, stops at the first error. Unlike the page, it keeps going while the user is
    * in other apps. People are saved on the server as they come (batches of 50).
    */
+  /** One GET to LinkedIn with the WebView's session (cookies stay on the phone); null when it fails. */
+  private static String liGet(String url, JSONObject headers, String agent) {
+    try {
+      java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+      c.setConnectTimeout(15000); c.setReadTimeout(20000); c.setInstanceFollowRedirects(false);
+      java.util.Iterator<String> it = headers.keys();
+      while (it.hasNext()) { String k = it.next(); if (!k.equalsIgnoreCase("cookie") && !k.equalsIgnoreCase("host") && !k.equalsIgnoreCase("content-length")) c.setRequestProperty(k, headers.optString(k)); }
+      String cookie = CookieManager.getInstance().getCookie("https://www.linkedin.com/");
+      if (cookie != null) c.setRequestProperty("Cookie", cookie);
+      if (!agent.isEmpty()) c.setRequestProperty("User-Agent", agent);
+      if (c.getResponseCode() != 200 || c.getContentType() == null || !c.getContentType().contains("json")) { c.disconnect(); return null; }
+      try (java.io.InputStream in = c.getInputStream()) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(); byte[] buf = new byte[16384]; int n;
+        while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); if (out.size() > 3_000_000) break; }
+        return out.toString("UTF-8");
+      }
+    } catch (Exception e) { return null; }
+  }
+
   private void liStartNative(String id, JSONObject fr, int expected) {
     liNativeJob = id; liNativeDone = null;
-    final String template = fr.optString("url", "");
+    final String given = fr.optString("url", "");
     final JSONObject headers = fr.optJSONObject("headers") == null ? new JSONObject() : fr.optJSONObject("headers");
+    final JSONArray probe = fr.optJSONArray("probe");
     final String agent = linkedinWeb == null ? "" : linkedinWeb.getSettings().getUserAgentString();
     if (expected > 0) liReactionsTotal = expected;
     new Thread(() -> {
       String reason = "end"; int pages = 0, added = 0, empty = 0, count = 0;
       long t0 = System.currentTimeMillis();
+      String template = given;
+      if (probe != null) {
+        // No request seen in the page: try LinkedIn's reaction addresses for this post, one request each,
+        // and keep the first that answers with people.
+        if (!headers.has("csrf-token")) {
+          String ck = CookieManager.getInstance().getCookie("https://www.linkedin.com/");
+          java.util.regex.Matcher jm = ck == null ? null : java.util.regex.Pattern.compile("JSESSIONID=\"?([^\";]+)").matcher(ck);
+          if (jm != null && jm.find()) try { headers.put("csrf-token", jm.group(1)); } catch (Exception ignored) {}
+        }
+        template = "";
+        for (int i = 0; i < probe.length() && template.isEmpty(); i++) {
+          String u = probe.optString(i, "");
+          if (!u.startsWith("https://www.linkedin.com/voyager/api/")) continue;
+          String b = liGet(u, headers, agent);
+          try { if (b != null && liApiPeople(new JSONObject(b)).length() > 0) template = u; } catch (Exception ignored) {}
+          if (template.isEmpty()) try { Thread.sleep(1500); } catch (InterruptedException ie) { break; }
+        }
+        if (template.isEmpty()) reason = "no_api";
+      }
       java.util.regex.Matcher cm = java.util.regex.Pattern.compile("[?&(,]count[=:](\\d+)").matcher(template);
       if (cm.find()) count = Integer.parseInt(cm.group(1));
-      if (count <= 0 || count > 100 || !template.startsWith("https://www.linkedin.com/") || !template.matches(".*[?&(,]start[=:]\\d+.*")) reason = "no_paging";
+      if ("no_api".equals(reason)) { /* nothing to page */ }
+      else if (count <= 0 || count > 100 || !template.startsWith("https://www.linkedin.com/") || !template.matches(".*[?&(,]start[=:]\\d+.*")) reason = "no_paging";
       else {
         for (int start = 0; pages < 400; start += count) {
           if (!id.equals(liProgressJob)) { reason = "job_ended"; break; }
