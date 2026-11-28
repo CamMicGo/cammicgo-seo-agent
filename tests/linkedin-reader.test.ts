@@ -365,6 +365,17 @@ test('fixture: comments still missing → the comment counter is clicked once an
   noForbiddenClicks(w);
 });
 
+test('fixture: the faces under the post (facepile with a hidden "Réactions" title) are not the reaction list', async ()=>{
+  const face=`<section class="social-details-reactors-facepile"><h2 class="visually-hidden">Réactions</h2><ul>${[1,2,3,4,5].map(i=>`<li><a href="https://www.linkedin.com/in/face-${i}/" aria-label="Lien graphique pour voir le cadre de Face ${i}, a réagi par : LIKE, visuel"><img src="https://media.licdn.com/dms/image/v2/f${i}/profile-displayphoto/0.jpg" alt=""></a></li>`).join('')}</ul></section>`;
+  const html=fixture('post-reactions-fr.html').replace('<button>3 commentaires</button>',face+'<button>3 commentaires</button>');
+  const {w,li}=page('','https://www.linkedin.com/feed/update/urn:li:activity:7333333333333333333/',{html});
+  const r=await li.readReactions({});
+  assert.equal(r.status,'ok',JSON.stringify(r.diagnostics));
+  assert.equal(r.retrieved,14,'the real list was opened and read, not the 5 faces');
+  assert.ok(!r.people.some((x:Li)=>/face-/.test(x.profileUrl)));
+  noForbiddenClicks(w);
+});
+
 test('fixture: reactions never claim completeness when LinkedIn lists fewer people than it counts', async ()=>{
   const {li}=page('post-reactions-fr.html','https://www.linkedin.com/feed/update/urn:li:activity:7333333333333333333/',{before:w=>{w.__hiddenReactors=1;}});
   const r=await li.readReactions({});
