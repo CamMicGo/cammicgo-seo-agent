@@ -1076,6 +1076,7 @@
     if (loose.length) return loose[loose.length - 1];
     return headedSheet(scopeDialog);
   }
+  function inFacepile(e) { return !!(e && e.closest && e.closest('[class*="facepile"],[class*="social-details-social-counts"],[class*="social-activity"]')); }
   var SHEET_TITLE_RX = /^(r[eé]actions?|reacciones|reaktionen|reazioni|rea[cç][oõ]es)$/i;
   /**
    * Mobile layouts open the list in a sheet that is not marked as a dialog: a heading reading exactly
@@ -1085,8 +1086,12 @@
   function headedSheet(scopeDialog) {
     var heads = qsa(document, 'h1,h2,h3,h4,[role=heading],header span,header div,div,span').filter(function (e) { return vis(e) && e.children.length <= 2 && SHEET_TITLE_RX.test((ownText(e) || txt(e)).trim()); }).slice(0, 8);
     for (var i = heads.length - 1; i >= 0; i--) {
+      // The post's own reactor faces ("social-details-reactors-facepile", a hidden "Réactions" title and a
+      // few photos) are not the list: never take them for it.
+      if (inFacepile(heads[i])) continue;
       for (var p = heads[i].parentElement, d = 0; p && p !== document.body && d < 12; p = p.parentElement, d++) {
         if (scopeDialog && p.contains(scopeDialog)) break;
+        if (inFacepile(p) || findPosts().posts.some(function (x) { return p.contains(x.el) || x.el.contains(p); })) break;
         if (personRows(p).length >= 2 && !replyButtons(p).length) return p;
       }
     }
@@ -1496,6 +1501,9 @@
     var allTab = tabs.find(function (t) { return t.all; });
     var expectedTotal = allTab && allTab.count != null ? allTab.count : (counter ? counter.total : (o.expectedTotal || null));
     if (counter && counter.total && expectedTotal && expectedTotal > counter.total * 2) expectedTotal = counter.total;
+    // The post's counter (read with the comments) is reliable: a much smaller number comes from something else
+    // (a few faces under the post, a tab of one type).
+    if (o.expectedTotal && (!expectedTotal || expectedTotal < o.expectedTotal * 0.5)) expectedTotal = o.expectedTotal;
     var people = {}, perTab = [];
     var mk = memKey(o), lastSave = 0, restored = 0;
     if (mk && o.freshExtraction === true) memClear(mk);
@@ -1711,7 +1719,7 @@
     var post = c.post || null;
     // The reaction list's own total is LinkedIn's real count; the number read on the post can be a
     // comment's counter once the comments are expanded.
-    if (post && r.expectedTotal != null && post.reactionCount !== r.expectedTotal) { post.reactionCountOnPost = post.reactionCount; post.reactionCount = r.expectedTotal; }
+    if (post && r.expectedTotal != null && post.reactionCount !== r.expectedTotal && !(post.reactionCount && r.expectedTotal < post.reactionCount * 0.5)) { post.reactionCountOnPost = post.reactionCount; post.reactionCount = r.expectedTotal; }
     var out = {
       // ok = complete; partial = something read but not everything (or stopped on request); failed = nothing.
       status: c.status !== 'ok' && r.status !== 'ok' && !(r.people || []).length ? 'failed' : (c.status === 'ok' && r.status === 'ok' && c.complete !== false && r.complete === true && !stopRequested() ? 'ok' : 'partial'),

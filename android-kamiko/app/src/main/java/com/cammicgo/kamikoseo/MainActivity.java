@@ -1513,7 +1513,8 @@ public class MainActivity extends Activity {
         for (int start = 0; pages < 400; start += count) {
           if (!id.equals(liProgressJob)) { reason = "job_ended"; break; }
           if (liStopRequested) { reason = "stopped"; break; }
-          if (expected > 0 && start >= expected + count) break;
+          // The end is LinkedIn's empty pages; the expected total only stops a read well past it.
+          if (expected > 0 && start >= expected * 1.3 + count * 5) break;
           String url = template.replaceFirst("([?&(,]start[=:])\\d+", "$1" + start);
           String body = null; int code = 0;
           for (int attempt = 0; attempt < 2 && body == null; attempt++) {
