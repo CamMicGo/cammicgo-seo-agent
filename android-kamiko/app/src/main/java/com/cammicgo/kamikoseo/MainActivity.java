@@ -1243,8 +1243,17 @@ public class MainActivity extends Activity {
       String postUrl = job.optString("postUrl", "").trim();
       if (!postUrl.matches("https://(?:www\\.|[a-z]{2,3}\\.)?linkedin\\.com/(?:feed/update/urn:li:(?:activity|share|ugcPost):[0-9]+|posts/[A-Za-z0-9_%.-]+)/?(?:\\?[^#]*)?")) { finishLinkedInJob(id, null, "Invalid LinkedIn post URL"); return; }
       String action=op;
-      linkedinWeb.loadUrl(postUrl);
-      ui.postDelayed(() -> runLinkedInCommentJob(id, action, job, 0), 4200);
+      if ("reply_comment".equals(action)) {
+        JSONObject opts = liOpts(job);
+        try { opts.put("targetCommentId", job.optString("commentId")); } catch (Exception ignored) {}
+        Runnable locate = () -> liCommentsStep(id, "readComments", opts, 0, (r, err) -> {
+          if (r != null && r.optBoolean("targetFound")) runLinkedInCommentJob(id, action, job, 0);
+          else finishLinkedInJob(id, r, err == null ? "comment_target_not_found_after_expansion" : err);
+        });
+        runLi(id, "targetOpen", opts, 8000, (t, e) -> { if (t != null && t.optBoolean("open")) locate.run(); else liLoad(id, postUrl, locate); });
+      } else {
+        liLoad(id, postUrl, () -> runLinkedInCommentJob(id, action, job, 0));
+      }
     } else if ("feed".equals(op)) {
       int limit = Math.min(50, Math.max(1, job.optInt("limit", 20)));
       liLoad(id, "https://www.linkedin.com/feed/", () -> extractLinkedInFeed(id, limit, 0, null, null));
@@ -1376,7 +1385,7 @@ public class MainActivity extends Activity {
   private void extractRenderedLinkedInComments(String id, String action, JSONObject job, int attempt) {
     String commentId=job.optString("commentId",""), text=job.optString("text","");
     if(text.trim().isEmpty() || text.length()>1250 || ("reply_comment".equals(action)&&commentId.isEmpty())) { finishLinkedInJob(id,null,"Invalid comment target or text"); return; }
-    String prepare="(function(action,id,text){const visible=e=>!!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);if(!/(^|\\.)linkedin\\.com$/.test(location.hostname))return JSON.stringify({error:'wrong_domain'});const sel='[contenteditable]:not([contenteditable=false]),textarea,[role=textbox]';const editors=()=>[...document.querySelectorAll(sel)].filter(e=>visible(e)&&(e.isContentEditable||e.tagName==='TEXTAREA'));const before=editors();let target=null,reply=null;if(action==='reply_comment'){const matches=[...document.querySelectorAll('[data-id],[data-urn],[id]')].filter(n=>[n.getAttribute('data-id'),n.getAttribute('data-urn'),n.id].includes(id));if(matches.length!==1)return JSON.stringify({error:'comment_target_not_unique',matches:matches.length});target=matches[0];reply=[...target.querySelectorAll('button,[role=button]')].find(b=>visible(b)&&/^(reply|répondre|antworten|responder)$/i.test((b.innerText||b.getAttribute('aria-label')||'').trim()));if(!reply)return JSON.stringify({error:'reply_button_missing'});const active=document.activeElement;const existing=before.find(e=>e===active||e.contains(active));window.__cmgReply={id,target,reply,before,existing:existing&&target.parentElement.contains(existing)?existing:null};if(!window.__cmgReply.existing)reply.click();}else{window.__cmgReply={id,before};const triggers=[...document.querySelectorAll('button')].filter(b=>visible(b)&&/^(comment|commenter|commentaire|kommentieren)$/i.test((b.innerText||b.getAttribute('aria-label')||'').trim()));if(triggers.length===1)triggers[0].click();}return JSON.stringify({ready:true});})"+"("+JSONObject.quote(action)+","+JSONObject.quote(commentId)+","+JSONObject.quote(text)+")";
+    String prepare="(function(action,id,text){const visible=e=>!!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);if(!/(^|\\.)linkedin\\.com$/.test(location.hostname))return JSON.stringify({error:'wrong_domain'});const sel='[contenteditable]:not([contenteditable=false]),textarea,[role=textbox]';const editors=()=>[...document.querySelectorAll(sel)].filter(e=>visible(e)&&(e.isContentEditable||e.tagName==='TEXTAREA'));const before=editors();let target=null,reply=null;if(action==='reply_comment'){const matches=[...document.querySelectorAll('[data-cmg-reply-target]')].filter(n=>n.getAttribute('data-cmg-reply-target')===id&&visible(n));if(matches.length!==1)return JSON.stringify({error:'comment_target_not_unique',matches:matches.length});target=matches[0];reply=[...target.querySelectorAll('button,[role=button]')].find(b=>visible(b)&&/^(reply|répondre|antworten|responder)$/i.test((b.innerText||b.getAttribute('aria-label')||'').trim()));if(!reply)return JSON.stringify({error:'reply_button_missing'});const active=document.activeElement;const existing=before.find(e=>e===active||e.contains(active));window.__cmgReply={id,target,reply,before,existing:existing&&target.parentElement.contains(existing)?existing:null};if(!window.__cmgReply.existing)reply.click();}else{window.__cmgReply={id,before};const triggers=[...document.querySelectorAll('button')].filter(b=>visible(b)&&/^(comment|commenter|commentaire|kommentieren)$/i.test((b.innerText||b.getAttribute('aria-label')||'').trim()));if(triggers.length===1)triggers[0].click();}return JSON.stringify({ready:true});})"+"("+JSONObject.quote(action)+","+JSONObject.quote(commentId)+","+JSONObject.quote(text)+")";
     linkedinWeb.evaluateJavascript(prepare,raw->{
       try{
         JSONObject result=new JSONObject(new JSONArray("["+raw+"]").getString(0));
