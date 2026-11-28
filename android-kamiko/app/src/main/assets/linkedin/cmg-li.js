@@ -909,7 +909,7 @@
   }
   /** Set by the app (window.__cmgLiStop) when the user or the assistant asks to stop and keep what was read. */
   function stopRequested() { return !!window.__cmgLiStop; }
-  async function expandComments(scope, maxRounds, progress, expected) {
+  async function expandComments(scope, maxRounds, progress, expected, targetId) {
     var done = typeof WeakSet !== 'undefined' ? new WeakSet() : { has: function () { return false; }, add: function () {} };
     var clicks = 0, stable = 0, last = -1, collected = {}, retries = new WeakMap(), extra = 0;
     function capture() { invalidate(); readCommentsNow(scope).forEach(function(c){ collected[c.key] = c; }); return Object.keys(collected).length; }
@@ -922,6 +922,7 @@
         return LOAD_MORE_RX.test(s) || (SEE_MORE_RX.test(s) && inCommentBlock(e, scope));
       });
       var nBefore = capture();
+      if (targetId && markReplyTarget(scope, targetId)) break;
       // "See more" only unfolds a text: all of them at once. A "load more / replies" control loads from
       // LinkedIn: one per round, then wait for it (several at once get lost on big posts).
       var loaders = targets.filter(function (e) { var t = (ownText(e) || label(e)).trim(); return LOAD_MORE_RX.test(t) && !(SEE_MORE_RX.test(t) && inCommentBlock(e, scope)); });
@@ -936,6 +937,7 @@
       }
       await waitFor(function () { invalidate(); return readCommentsNow(scope).some(function(c){return !collected[c.key];}); }, targets.length ? 5000 : 3000, 500);
       var n = capture();
+      if (targetId && markReplyTarget(scope, targetId)) break;
       // LinkedIn keeps the same "load more" button for every page: only clicks that bring nothing count
       // towards giving up on it.
       if (clicked && n > nBefore) retries.set(clicked, 0);
@@ -981,6 +983,14 @@
     return scope;
   }
   /** Opens the target post's comments (never a menu), expands threads and reads every rendered comment. */
+  function markReplyTarget(scope, id) {
+    invalidate();
+    var matches = commentBlocks(scope).filter(function(b) { return commentIdOf(b) === id && b.reply && vis(b.reply); });
+    if (matches.length !== 1) return false;
+    qsa(document, '[data-cmg-reply-target]').forEach(function(e){ e.removeAttribute('data-cmg-reply-target'); });
+    matches[0].block.setAttribute('data-cmg-reply-target', id);
+    return true;
+  }
   async function readComments(o, progress) {
     o = o || {};
     var st = pageState();
@@ -1014,11 +1024,12 @@
     var first = currentCommentSort(scope) || 'relevant';
     // The note "select Most recent" means the list is not in "Most recent", whatever a control shows.
     if (first === 'recent' && noticeRecentLink(scope)) first = 'relevant';
-    var exp = await expandComments(scope, rounds, progress, post.commentCount);
+    var exp = await expandComments(scope, rounds, progress, post.commentCount, o.targetCommentId);
+    if (o.targetCommentId && markReplyTarget(scope, o.targetCommentId)) return {status:'ok', targetFound:true};
     var all = {}; exp.comments.forEach(function (c) { all[c.key] = c; });
     var passes = [{ sort: first, read: exp.comments.length, added: exp.comments.length }];
     var sorted = first;
-    if (!(post.commentCount != null && Object.keys(all).length >= post.commentCount) && !stopRequested()) {
+    if ((o.targetCommentId || !(post.commentCount != null && Object.keys(all).length >= post.commentCount)) && !stopRequested()) {
       var sw;
       if (first === 'recent') sw = await sortComments(scope, false);
       else {
@@ -1027,7 +1038,8 @@
         if (!/^recent$/.test(sw)) { var ns = await sortFromNotice(scope); if (ns) sw = ns; }
       }
       if (sw === 'recent' || sw === 'relevant' || sw === 'recent_from_notice') {
-        var exp2 = await expandComments(scope, rounds, progress, post.commentCount);
+        var exp2 = await expandComments(scope, rounds, progress, post.commentCount, o.targetCommentId);
+        if (o.targetCommentId && markReplyTarget(scope, o.targetCommentId)) return {status:'ok', targetFound:true};
         var added = 0;
         exp2.comments.forEach(function (c) { if (!all[c.key]) { all[c.key] = c; added++; } });
         exp.clicks = (exp.clicks || 0) + (exp2.clicks || 0);
