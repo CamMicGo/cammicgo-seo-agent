@@ -3,7 +3,7 @@ import {sb} from '@/lib/device-relay';
 import {proxyMissingPhotos} from '@/lib/linkedin-photo';
 import {mergeReactionPeople} from '@/lib/linkedin-merge';
 import {addReport,cleanAnalysis,decorateReactions,extendGroups,preferHostedPhotos,reportFileName,reportPayload} from '@/lib/linkedin-reactions';
-export type LinkedInOperation='inbox'|'open'|'thread'|'back'|'feed'|'search'|'send'|'company_search'|'network_suggestions'|'invite'|'attach'|'job_search'|'job_details'|'recommended_jobs'|'company_profile'|'company_posts'|'person_profile'|'post_comments'|'comment_post'|'reply_comment';
+export type LinkedInOperation='inbox'|'open'|'thread'|'back'|'feed'|'search'|'send'|'company_search'|'network_suggestions'|'invite'|'attach'|'job_search'|'job_details'|'recommended_jobs'|'company_profile'|'company_posts'|'person_profile'|'post_comments'|'comment_post'|'reply_comment'|'react';
 export async function enqueueLinkedIn(userId:string,operation:LinkedInOperation,payload:Record<string,string>={}){
  const rows=await sb<Array<{id:string}>>('/rest/v1/cmg_linkedin_jobs',{method:'POST',body:JSON.stringify({user_id:userId,operation,payload}),prefer:'return=representation'});
  return rows[0];
