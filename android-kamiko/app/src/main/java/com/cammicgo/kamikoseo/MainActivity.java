@@ -1441,36 +1441,71 @@ public class MainActivity extends Activity {
     });
   }
 
-  private static final String LI_REACT_JS = "(function(id,kind,step){const visible=e=>!!(e&&(e.offsetWidth||e.offsetHeight||e.getClientRects().length));const lab=b=>((b.getAttribute('aria-label')||b.innerText||b.textContent||'').replace(/[“”«»\"]/g,'').replace(/\\s+/g,' ').trim());const LIKE=/^(r[ée]agir avec j['’]aime|react(ion)? like|like|j['’]aime|gef[äa]llt mir|me gusta|mi piace|gostei)\\b/i;const NAMES={like:/^(j['’]aime|like|gef[äa]llt mir|me gusta|mi piace|gostei)$/i,celebrate:/^(bravo|celebrate|f[ée]licitations|feiern|celebrar|festeggia)$/i,support:/^(soutien|support|unterst[üu]tzen|apoyar|sostegno|apoiar)$/i,love:/^(j['’]adore|love|liebe|me encanta|adoro|amo)$/i,insightful:/^(instructif|insightful|interessant|interesante|interessante|perspicace)$/i,funny:/^(amusant|funny|lustig|divertido|divertente|engra[çc]ado)$/i};const bare=t=>t.replace(/^(r[ée]agir avec|react with|reagieren mit|reaccionar con|reagisci con|reagir com)\\s+/i,'').replace(/\\s+(au|to|à|on)\\s.*$/i,'').trim();const st=window.__cmgReact||(window.__cmgReact={});let scope=null;if(id){const m=[...document.querySelectorAll('[data-cmg-reply-target]')].filter(n=>n.getAttribute('data-cmg-reply-target')===id&&visible(n));if(m.length!==1)return JSON.stringify({error:'comment_target_not_unique',matches:m.length});scope=m[0];}const inComment=b=>!!b.closest('[data-cmg-reply-target],article.comments-comment-entity,.comments-comment-item,[data-id^=\"urn:li:comment\"]');const cls=b=>String(b.className&&b.className.baseVal!==undefined?b.className.baseVal:b.className||'');const all=[...(scope||document).querySelectorAll('button,[role=button],a[aria-pressed],[aria-pressed]')].filter(visible);const REACTED=/^(r[ée]agi(?!r)|reacted|reaction)\\b/i;const txt=b=>(b.innerText||'').replace(/\\s+/g,' ').trim();const isName=t=>Object.values(NAMES).some(r=>r.test(t));let likes=all.filter(b=>LIKE.test(lab(b))||LIKE.test(bare(lab(b)))||REACTED.test(lab(b))||isName(txt(b))&&b.closest('[class*=social-action],[class*=reactions-react],[class*=react-button]')||/react-button|reactions-react|like-button|social-actions-button--like/.test(cls(b))&&!/count|menu/.test(cls(b)));if(scope)likes=likes.filter(b=>{const t=b.closest('[data-cmg-reply-target]');return t===scope;});else likes=likes.filter(b=>!inComment(b));if(!likes.length)return JSON.stringify({error:'like_button_missing',url:location.pathname.slice(0,80),buttons:all.filter(b=>scope||!inComment(b)).map(b=>(lab(b).replace(/\\s+/g,' ').slice(0,40)+' |'+cls(b).slice(0,40))).slice(0,30)});const btn=likes[0];const pressed=()=>btn.getAttribute('aria-pressed')==='true'||/\\b(active|--active|is-active)\\b/.test(btn.className||'')||!LIKE.test(lab(btn))&&/^(r[ée]agi(?!r)|reacted|unlike|retirer|supprimer)/i.test(lab(btn));const strip=t=>t.replace(/^(r[ée]agi(r)?\\s+(avec|with)|reacted\\s+with|react\\s+with|reaction\\s*:?|r[ée]action\\s*:?)\\s+/i,'').replace(/\\s+(au|to|à|on|sur)\\s.*$/i,'').trim();const cur=()=>{const c=[strip(lab(btn)),txt(btn)];for(const k of Object.keys(NAMES))if(c.some(t=>NAMES[k].test(t)))return k;return null;};const isOn=()=>pressed()||!!cur()&&cur()!=='like';if(step==='check'){const c=cur();const ok=isOn()&&(c===kind||kind==='like'&&!c);return JSON.stringify(ok?{reacted:true,verified:true,kind:kind,previous:st.from||null,label:lab(btn).slice(0,80)}:{wait:true,reason:'not_'+kind+'_yet',current:c,on:isOn()});}if(isOn()&&!st.clicked){const c=cur();if(c===kind)return JSON.stringify({reacted:true,already:true,kind:kind,note:'Your reaction is already '+kind+': nothing was clicked',label:lab(btn).slice(0,80)});if(!c)return JSON.stringify({reacted:true,already:true,kind:null,note:'A reaction from you is there but its type could not be read: nothing was clicked',label:lab(btn).slice(0,80),text:txt(btn).slice(0,40)});st.from=c;}if(kind==='like'&&!st.from){btn.click();st.clicked=true;return JSON.stringify({wait:true,clicked:true});}const findOpt=()=>[...document.querySelectorAll('button,[role=button],[role=menuitem],li')].filter(b=>visible(b)&&b!==btn).find(b=>NAMES[kind].test(bare(lab(b))));let opt=findOpt();if(!opt){if(step==='open'){const r=btn.getBoundingClientRect(),o={bubbles:true,cancelable:true,clientX:r.left+r.width/2,clientY:r.top+r.height/2};['pointerover','mouseover','mouseenter','pointerenter'].forEach(t=>btn.dispatchEvent(new (t.startsWith('pointer')?PointerEvent:MouseEvent)(t,o)));try{btn.dispatchEvent(new PointerEvent('pointerdown',Object.assign({pointerType:'touch'},o)));btn.dispatchEvent(new TouchEvent('touchstart',{bubbles:true,cancelable:true}));}catch(x){}st.opening=Date.now();return JSON.stringify({wait:true,reason:'menu_opening'});}if(st.opening&&Date.now()-st.opening>1200){try{btn.dispatchEvent(new PointerEvent('pointerup',{bubbles:true}));btn.dispatchEvent(new TouchEvent('touchend',{bubbles:true,cancelable:true}));}catch(x){}}return JSON.stringify({wait:true,reason:'menu_not_open'});}opt.click();st.clicked=true;return JSON.stringify({wait:true,clicked:true,from:st.from||null,option:bare(lab(opt)).slice(0,40)});})";
+  private static final String LI_REACT_JS = "(function(id,kind,step){const visible=e=>!!(e&&(e.offsetWidth||e.offsetHeight||e.getClientRects().length));const lab=b=>((b.getAttribute('aria-label')||b.innerText||b.textContent||'').replace(/[“”«»\"]/g,'').replace(/\\s+/g,' ').trim());const LIKE=/^(r[ée]agir avec j['’]aime|react(ion)? like|like|j['’]aime|gef[äa]llt mir|me gusta|mi piace|gostei)\\b/i;const NAMES={like:/^(j['’]aime|like|gef[äa]llt mir|me gusta|mi piace|gostei)$/i,celebrate:/^(bravo|celebrate|f[ée]licitations|feiern|celebrar|festeggia)$/i,support:/^(soutien|support|unterst[üu]tzen|apoyar|sostegno|apoiar)$/i,love:/^(j['’]adore|love|liebe|me encanta|adoro|amo)$/i,insightful:/^(instructif|insightful|interessant|interesante|interessante|perspicace)$/i,funny:/^(amusant|funny|lustig|divertido|divertente|engra[çc]ado)$/i};const bare=t=>t.replace(/^(r[ée]agir avec|react with|reagieren mit|reaccionar con|reagisci con|reagir com)\\s+/i,'').replace(/\\s+(au|to|à|on)\\s.*$/i,'').trim();const st=window.__cmgReact||(window.__cmgReact={});let scope=null;if(id){const m=[...document.querySelectorAll('[data-cmg-reply-target]')].filter(n=>n.getAttribute('data-cmg-reply-target')===id&&visible(n));if(m.length!==1)return JSON.stringify({error:'comment_target_not_unique',matches:m.length});scope=m[0];}const inComment=b=>!!b.closest('[data-cmg-reply-target],article.comments-comment-entity,.comments-comment-item,[data-id^=\"urn:li:comment\"]');const cls=b=>String(b.className&&b.className.baseVal!==undefined?b.className.baseVal:b.className||'');const all=[...(scope||document).querySelectorAll('button,[role=button],a[aria-pressed],[aria-pressed]')].filter(visible);const REACTED=/^(r[ée]agi(?!r)|reacted|reaction)\\b/i;const txt=b=>(b.innerText||'').replace(/\\s+/g,' ').trim();const isName=t=>Object.values(NAMES).some(r=>r.test(t));let likes=all.filter(b=>LIKE.test(lab(b))||LIKE.test(bare(lab(b)))||REACTED.test(lab(b))||isName(txt(b))&&b.closest('[class*=social-action],[class*=reactions-react],[class*=react-button]')||/react-button|reactions-react|like-button|social-actions-button--like/.test(cls(b))&&!/count|menu/.test(cls(b)));if(scope)likes=likes.filter(b=>{const t=b.closest('[data-cmg-reply-target]');return t===scope;});else likes=likes.filter(b=>!inComment(b));if(!likes.length)return JSON.stringify({error:'like_button_missing',url:location.pathname.slice(0,80),buttons:all.filter(b=>scope||!inComment(b)).map(b=>(lab(b).replace(/\\s+/g,' ').slice(0,40)+' |'+cls(b).slice(0,40))).slice(0,30)});const btn=likes[0];const pressed=()=>btn.getAttribute('aria-pressed')==='true'||/\\b(active|--active|is-active)\\b/.test(btn.className||'')||!LIKE.test(lab(btn))&&/^(r[ée]agi(?!r)|reacted|unlike|retirer|supprimer)/i.test(lab(btn));const strip=t=>t.replace(/^(r[ée]agi(r)?\\s+(avec|with)|reacted\\s+with|react\\s+with|reaction\\s*:?|r[ée]action\\s*:?)\\s+/i,'').replace(/\\s+(au|to|à|on|sur)\\s.*$/i,'').trim();const cur=()=>{const c=[strip(lab(btn)),txt(btn)];for(const k of Object.keys(NAMES))if(c.some(t=>NAMES[k].test(t)))return k;return null;};const isOn=()=>pressed()||!!cur()&&cur()!=='like';if(step==='check'){const c=cur();const ok=isOn()&&(c===kind||kind==='like'&&!c);return JSON.stringify(ok?{reacted:true,verified:true,kind:kind,previous:st.from||null,label:lab(btn).slice(0,80)}:{wait:true,reason:'not_'+kind+'_yet',current:c,on:isOn()});}if(isOn()&&!st.clicked){const c=cur();if(c===kind)return JSON.stringify({reacted:true,already:true,kind:kind,note:'Your reaction is already '+kind+': nothing was clicked',label:lab(btn).slice(0,80)});if(!c)return JSON.stringify({reacted:true,already:true,kind:null,note:'A reaction from you is there but its type could not be read: nothing was clicked',label:lab(btn).slice(0,80),text:txt(btn).slice(0,40)});st.from=c;}if(kind==='like'&&!st.from){btn.click();st.clicked=true;return JSON.stringify({wait:true,clicked:true});}const findOpt=()=>[...document.querySelectorAll('button,[role=button],[role=menuitem],li')].filter(b=>visible(b)&&b!==btn).find(b=>NAMES[kind].test(bare(lab(b))));let opt=findOpt();if(!opt){if(step==='open'){btn.scrollIntoView({block:'center'});const r=btn.getBoundingClientRect(),v=window.visualViewport||{offsetLeft:0,offsetTop:0,scale:1},k=(window.devicePixelRatio||1)*(v.scale||1);return JSON.stringify({wait:true,reason:'need_touch',px:Math.round((r.left+r.width/2-(v.offsetLeft||0))*k),py:Math.round((r.top+r.height/2-(v.offsetTop||0))*k),from:st.from||null});}return JSON.stringify({wait:true,reason:'menu_not_open',from:st.from||null});}opt.click();st.clicked=true;return JSON.stringify({wait:true,clicked:true,from:st.from||null,option:bare(lab(opt)).slice(0,40)});})";
 
   /**
-   * Adds the user's reaction to the post (or to the comment marked by the comment reader): clicks "J'aime", or
-   * opens LinkedIn's reaction bar and picks the reaction, then checks the button shows it. Never clicks the main button when a
-   * reaction from the user is already there (that click would remove it): a different reaction is changed through the bar. Steps of 0.7 s, about 10 s at most.
+   * Adds the user's reaction to the post (or to the comment marked by the comment reader). "J'aime" is a plain
+   * click. Another reaction, or changing an existing one, needs LinkedIn's reaction bar, which only opens on a
+   * real long press: the app presses the button with a native touch, keeps the finger down while the page clicks
+   * the reaction in the bar, then cancels the touch (a cancel never counts as a tap, so it cannot remove the
+   * reaction). Never clicks the main button when a reaction is already there. The result is checked on the page.
    */
+  private long liReactDown = 0;
+
+  private void liReactTouch(int action, float x, float y) {
+    if (linkedinWeb == null) return;
+    long now = android.os.SystemClock.uptimeMillis();
+    if (action == android.view.MotionEvent.ACTION_DOWN) liReactDown = now;
+    android.view.MotionEvent ev = android.view.MotionEvent.obtain(liReactDown == 0 ? now : liReactDown, now, action, x, y, 0);
+    ev.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+    linkedinWeb.dispatchTouchEvent(ev);
+    ev.recycle();
+    if (action != android.view.MotionEvent.ACTION_DOWN) liReactDown = 0;
+  }
+
+  private void liReactRelease() { if (liReactDown != 0) liReactTouch(android.view.MotionEvent.ACTION_CANCEL, 0, 0); }
+
+  private void liReactFinish(String id, JSONObject r, String err) { liReactRelease(); finishLinkedInJob(id, r, err); }
+
   private void liReactStep(String id, String commentId, String reaction, String step, int n, JSONObject last) {
-    if (linkedinWeb == null) { finishLinkedInJob(id, last, "LinkedIn page unavailable"); return; }
-    if (n == 0) linkedinWeb.evaluateJavascript("delete window.__cmgReact", null);
-    if (n > 14) {
+    if (linkedinWeb == null) { liReactFinish(id, last, "LinkedIn page unavailable"); return; }
+    if (n == 0) { liReactRelease(); linkedinWeb.evaluateJavascript("delete window.__cmgReact", null); }
+    if (n > 16) {
       boolean clicked = last != null && last.optBoolean("clicked");
-      if (clicked) try { last.put("note", "Reaction clicked; LinkedIn did not show it as active within 10 s: check the post"); last.put("reacted", true); } catch (Exception ignored) {}
-      finishLinkedInJob(id, last, clicked ? null : "reaction_not_added_" + (last == null ? "timeout" : last.optString("reason", "timeout")));
+      if (clicked) try { last.put("note", "Reaction clicked; LinkedIn did not show it within 10 s: check the post"); last.put("reacted", true); } catch (Exception ignored) {}
+      liReactFinish(id, last, clicked ? null : "reaction_not_added_" + (last == null ? "timeout" : last.optString("reason", "timeout")));
       return;
     }
     String js = "(" + LI_REACT_JS + ")(" + JSONObject.quote(commentId) + "," + JSONObject.quote(reaction) + "," + JSONObject.quote(step) + ")";
     linkedinWeb.evaluateJavascript(js, raw -> {
       try {
         JSONObject r = new JSONObject(new JSONArray("[" + raw + "]").getString(0));
-        if (r.optBoolean("reacted")) { finishLinkedInJob(id, r, null); return; }
-        if (r.optBoolean("wait")) {
-          String next = r.optBoolean("clicked") ? "check" : "menu".equals(step) || "open".equals(step) && n > 0 ? "menu" : "open";
-          if ("open".equals(step) && !r.optBoolean("clicked")) next = "menu";
-          final String nx = next;
-          ui.postDelayed(() -> liReactStep(id, commentId, reaction, nx, n + 1, r), 700);
+        if (r.optBoolean("reacted")) { liReactFinish(id, r, null); return; }
+        if (!r.optBoolean("wait")) { liReactFinish(id, r, r.optString("error", "Reaction not added")); return; }
+        if (r.optBoolean("clicked")) { liReactRelease(); ui.postDelayed(() -> liReactStep(id, commentId, reaction, "check", n + 1, r), 700); return; }
+        String reason = r.optString("reason");
+        if ("need_touch".equals(reason)) {
+          if (step.equals("open") && n > 6) { liReactFinish(id, r, "reaction_menu_did_not_open"); return; }
+          liReactRelease();
+          float x = (float) r.optDouble("px", -1), y = (float) r.optDouble("py", -1);
+          if (x < 0 || y < 0 || x > linkedinWeb.getWidth() || y > linkedinWeb.getHeight()) { liReactFinish(id, r, "reaction_button_off_screen"); return; }
+          ui.postDelayed(() -> {
+            liReactTouch(android.view.MotionEvent.ACTION_DOWN, x, y);
+            ui.postDelayed(() -> liReactStep(id, commentId, reaction, "menu", n + 1, r), 900);
+          }, 400);
           return;
         }
-        finishLinkedInJob(id, r, r.optString("error", "Reaction not added"));
-      } catch (Exception e) { finishLinkedInJob(id, last, e.getMessage()); }
+        if ("menu_not_open".equals(reason)) {
+          // Finger still down: give the bar a little longer, then try a new long press.
+          int tries = last != null && "menu_not_open".equals(last.optString("reason")) ? last.optInt("tries", 0) + 1 : 1;
+          try { r.put("tries", tries); } catch (Exception ignored) {}
+          String nx = tries >= 3 ? "open" : "menu";
+          if (tries >= 3) liReactRelease();
+          ui.postDelayed(() -> liReactStep(id, commentId, reaction, nx, n + 1, r), 500);
+          return;
+        }
+        ui.postDelayed(() -> liReactStep(id, commentId, reaction, step, n + 1, r), 700);
+      } catch (Exception e) { liReactFinish(id, last, e.getMessage()); }
     });
   }
 
