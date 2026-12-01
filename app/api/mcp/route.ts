@@ -1611,6 +1611,44 @@ async function handler(req:NextRequest){
     const out=await r.json().catch(()=>({})) as {id?:string};
     return asText(r.ok&&out.id?{published:true,captionId:out.id,videoId,language:args.language,studio:'https://studio.youtube.com/video/'+videoId+'/translations'}:{published:false,error:'youtube_captions_failed',status:r.status,messageForUser:ytProblem(out),details:out});
    });
+   // Comment, or reply to a comment, on any public video as the selected channel (commentThreads.insert / comments.insert,
+   // 50 quota units each). Uses the same youtube.force-ssl grant as captions; a token is published once at most.
+   server.registerTool('youtube_comment_post',{annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:true},title:'Comment on a YouTube video as my channel',
+    description:'Publish a public comment on a YouTube video (any public video, including Shorts), or a reply to one of its comments with parentId (the comment id from youtube_video_comments), as the user\'s selected YouTube channel. ALWAYS TWO STEPS: confirm=false publishes nothing and returns the exact preview and a confirmationToken; publish only after the user explicitly says yes in a NEW message (same arguments, confirm=true, confirmationToken). Never comment on your own initiative. When several channels are connected, pass channel.',
+    inputSchema:z.object({videoId:z.string().min(1).max(250).describe('Video or Shorts URL, or video ID'),text:z.string().trim().min(1).max(10000),parentId:z.string().min(1).max(200).optional().describe('Reply to this comment (comment id from youtube_video_comments)'),
+     channel:ytChannelArg,confirm:z.boolean().default(false),confirmationToken:z.string().max(80).optional()})},async args=>{
+    const videoId=relay.parseVideoId(args.videoId);if(!videoId)return asText({error:'Invalid YouTube URL or video ID'});
+    const w=await ytWriteSession(args.channel);if('problem' in w)return asText({...w.problem,messageForUser:'To comment as your channel, connect it again: open '+YT_ADD_URL+' , click "Add a YouTube channel" and allow managing your YouTube account.'});
+    const vr=await googleRequest(yta.YT_DATA_API+'/videos?'+new URLSearchParams({part:'snippet,status',id:videoId})) as {items?:Array<{snippet?:{title?:string;channelTitle?:string};status?:{privacyStatus?:string}}>};
+    const v=vr.items?.[0];if(!v)return asText({error:'video_not_found',messageForUser:'This video was not found or is not public.'});
+    let parent:{author?:string;text?:string}|null=null;
+    if(args.parentId){
+     const pr=await googleRequest(yta.YT_DATA_API+'/comments?'+new URLSearchParams({part:'snippet',id:args.parentId,textFormat:'plainText'})) as {items?:Array<{snippet?:{authorDisplayName?:string;textDisplay?:string}}>};
+     const c=pr.items?.[0];if(!c)return asText({error:'comment_not_found',messageForUser:'The comment to reply to was not found.'});
+     parent={author:c.snippet?.authorDisplayName,text:(c.snippet?.textDisplay??'').slice(0,300)};
+    }
+    const content={kind:'ytcomment',videoId,channel:w.sel.id,parentId:args.parentId??'',hash:contentHash(args.text)};
+    if(!args.confirm)return asText({published:false,preview:{as:(w.sel.title??'')+' ('+w.sel.id+')',video:(v.snippet?.title??'')+' — '+(v.snippet?.channelTitle??'')+' (https://youtu.be/'+videoId+')',replyTo:parent,text:args.text},
+     confirmationToken:confirmIssue('ytcomment',content),expiresInMinutes:15,next:'Show this exact preview to the user. Publish only after the user explicitly says yes in a NEW message: call again with the same arguments, confirm=true and this confirmationToken.'});
+    const check=confirmFlow('ytcomment',content,args.confirmationToken);if(!check.ok||!args.confirmationToken)return asText(tokenProblem(check.ok?'missing':check.reason));
+    const social=await import('@/lib/social-store');
+    const claim=await social.claimPublication(user.id,'youtube',args.confirmationToken).catch(()=>null);
+    if(!claim)return asText({published:false,error:'publication_log_unavailable',messageForUser:'Nothing was published: the publication log is unavailable, try again in a minute.'});
+    if(!claim.claimed)return asText({published:claim.status==='published',alreadyHandled:true,result:claim.result,messageForUser:'This confirmation was already used: nothing was published again.'});
+    if(!await consumeQuota(user.id,quotaLimit(w.session))){await social.finishPublication(claim.id,null).catch(()=>{});return asText({error:'Daily quota exceeded'});}
+    const {token}=await authorizedAccessToken(w.session);
+    const reply=!!args.parentId;
+    const body=reply?{snippet:{parentId:args.parentId,textOriginal:args.text}}:{snippet:{videoId,topLevelComment:{snippet:{textOriginal:args.text}}}};
+    const r=await googleFetch(yta.YT_DATA_API+(reply?'/comments':'/commentThreads')+'?part=snippet',token,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const out=await r.json().catch(()=>({})) as {id?:string};
+    if(r.ok&&out.id){
+     const result={published:true,commentId:out.id,videoId,url:'https://www.youtube.com/watch?v='+videoId+'&lc='+out.id,as:w.sel.title??w.sel.id,kind:reply?'reply':'comment'};
+     await social.finishPublication(claim.id,result).catch(()=>{});
+     return asText({...result,note:'YouTube can hold new comments for review or show them a few minutes later.'});
+    }
+    await social.finishPublication(claim.id,null).catch(()=>{});
+    return asText({published:false,error:'youtube_comment_failed',status:r.status,messageForUser:ytProblem(out),details:out});
+   });
    server.registerTool('youtube_set_translations',{annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:true},title:'Translated titles and descriptions of my YouTube video',
     description:'Set translated titles and descriptions (YouTube "localizations") of a video of the user\'s OWN channel, one per language: viewers whose YouTube language matches see them, and they help search in that language. Existing translations of other languages are kept. ALWAYS TWO STEPS: confirm=false changes nothing and returns a preview and a confirmationToken; apply only after the user explicitly says yes in a NEW message (same arguments, confirm=true, confirmationToken). When several channels are connected, pass channel.',
     inputSchema:z.object({videoId:z.string().min(1).max(250),defaultLanguage:z.string().regex(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/).default('en').describe('Language of the original title and description'),
