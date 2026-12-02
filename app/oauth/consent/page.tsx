@@ -52,7 +52,7 @@ export default function OAuthConsent(){
   {label:'Apps Script',scope:'https://www.googleapis.com/auth/script.projects.readonly',logo:'/google-logos/apps-script.png',service:'script',permission:'read'},
   {label:'Google Ads',scope:'https://www.googleapis.com/auth/adwords',logo:'/google-logos/google-ads.png',service:'ads',permission:'manage'},
   {label:'Search Console',scope:'https://www.googleapis.com/auth/webmasters.readonly',logo:'/google-search-console.svg',service:'search',permission:'read'},
-  {label:'Google Analytics 4',scope:'https://www.googleapis.com/auth/analytics.readonly',logo:'/google-analytics.svg',service:'analytics',permission:'read'},
+  {label:'Google Analytics 4',scope:'https://www.googleapis.com/auth/analytics.readonly',logo:'/api/assets/google-analytics',service:'analytics',permission:'read'},
   {label:'YouTube',scope:'https://www.googleapis.com/auth/youtube.readonly',logo:'/google-logos/youtube.svg',service:'youtube',permission:'read'},
   {label:'YouTube Analytics',scope:'https://www.googleapis.com/auth/yt-analytics.readonly',logo:'/google-logos/youtube.svg',service:'ytanalytics',permission:'read'},
   {label:'YouTube',scope:'https://www.googleapis.com/auth/youtube.upload',logo:'/google-logos/youtube.svg',service:'youtube',permission:'upload',sensitive:true},
