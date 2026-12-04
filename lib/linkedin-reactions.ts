@@ -581,7 +581,7 @@ export function assistantView(data:unknown,maxChars=60000,maxPeople=300):unknown
   // Why a read ended (fast read reason, app finish, time limit): needed to tell a LinkedIn limit from a bug.
   timedOut:root.timedOut,finishedByApp:root.finishedByApp,stoppedByUser:root.stoppedByUser,
   post:post?pick(post,['author','authorProfileUrl','authorHeadline','contextActor','authorCheck','time','text','reactionCount','commentCount','repostCount','imageCount','commentSort','commentPasses']):null,
-  comments:cx?{...pick(cx,['status','complete','partial','checks','incompleteReasons','incompleteThreads','badTexts','displayedCount','retrieved','readOnPage','topLevel','replies','note','unclickedControls','expandClicks']),
+  comments:cx?{...pick(cx,['status','complete','partial','checks','incompleteReasons','incompleteThreads','badTexts','displayedCount','retrieved','readOnPage','topLevel','replies','note','unclickedControls','loaderHints','expandClicks']),
    thread:cx.thread&&typeof cx.thread==='object'?pick(cx.thread as Obj,['declaredReplies','repliesRead','complete','note','otherMatches']):undefined,
    comments:comments.map(c=>({...pick(c,['commentId','parentId','author','authorProfileUrl','authorHeadline','time','isReply','isPostAuthor','parentAuthor','reactionCount','replyCount','repliesRead']),text:str(c.text).slice(0,800)}))}:null,
   // Layout shape (no names, no texts) when the reader missed something: needed to adapt it to a new LinkedIn layout.

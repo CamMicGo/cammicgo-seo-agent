@@ -733,7 +733,7 @@ test('fixture (live, 4 Dec): comments drawn only after scrolling, counter split 
   assert.equal(w.document.querySelectorAll('article.cm').length,0,'no comment before scrolling');
   const r=await li.readComments({postUrl:MENSCH});
   assert.equal(r.status,'ok',JSON.stringify(r.diagnostics));
-  assert.equal(r.readerVersion,'2026.12.04-3');
+  assert.equal(r.readerVersion,'2026.12.04-4');
   assert.equal(r.scope,'urn');
   assert.equal(r.post.author,'Arthur Mensch','the post, not a comment carrying the post id');
   assert.match(r.post.text,/annonce/);
@@ -762,10 +762,28 @@ test('fixture (live layout, 4 Dec): comment text wrapped in a role=button and co
   assert.match(html,/role="button" tabindex="0" class="cm-body"/);
   const {w,li}=page('',MENSCH,{html});
   const r=await li.readComments({postUrl:MENSCH});
-  assert.equal(r.readerVersion,'2026.12.04-3');
+  assert.equal(r.readerVersion,'2026.12.04-4');
   assert.equal(r.retrieved,14,JSON.stringify(r.badTexts));
   for(const c of r.comments)assert.match(c.text,/fixture\)/,`${c.author}: ${c.text}`);
   assert.equal(r.comments.find((c:Li)=>c.author==='Thierry Fautier').reactionCount,12);
+  assert.equal(r.complete,true);
+  noForbiddenClicks(w);
+});
+
+test('fixture (live, 13:25): "Suivre" not in texts, load-more drawn as plain text clicked, list found again after the sort redraw', async ()=>{
+  const html=fixture('post-thread-fr.html')
+    .replace(`+'<div class="cm-body"><span>'+text+'</span></div>'`,`+'<div><button>Suivre</button></div><div class="cm-body"><span>'+text+'</span></div>'`)
+    // Reply loader as a plain div with a handler on its parent (no button, no role).
+    .replace(`'<ul class="replies" id="th-replies"></ul><button id="th-open" onclick="openReplies(this)"><span>Afficher</span><div>les réponses</div></button>'`,`'<ul class="replies" id="th-replies"></ul><div onclick="openReplies(this)" id="th-open"><div>Voir les 8 réponses</div></div>'`);
+  assert.match(html,/<div onclick="openReplies/);
+  const {w,li}=page('',MENSCH,{html});
+  const r=await li.readComments({postUrl:MENSCH});
+  assert.equal(r.readerVersion,'2026.12.04-4');
+  assert.ok(r.comments.every((c:Li)=>!/Suivre/.test(c.text)),JSON.stringify(r.comments.map((c:Li)=>c.text)));
+  const th=r.comments.find((c:Li)=>c.author==='Thierry Fautier');
+  assert.equal(th.repliesRead,8);
+  assert.equal(th.replyCount,8);
+  assert.equal(r.retrieved,14);
   assert.equal(r.complete,true);
   noForbiddenClicks(w);
 });
