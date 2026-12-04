@@ -1634,14 +1634,14 @@ public class MainActivity extends Activity {
 
 
   // ------------------------------------------------------------------ comments read by the app itself
-  private static String liText(Object v) {
+  private static String liCmtText(Object v) {
     if (v == null || v == JSONObject.NULL) return "";
     if (v instanceof String) return (String) v;
     if (v instanceof JSONObject) {
       JSONObject o = (JSONObject) v;
-      if (o.has("text")) return liText(o.opt("text"));
-      if (o.has("attributedText")) return liText(o.opt("attributedText"));
-      if (o.has("accessibilityText")) return liText(o.opt("accessibilityText"));
+      if (o.has("text")) return liCmtText(o.opt("text"));
+      if (o.has("attributedText")) return liCmtText(o.opt("attributedText"));
+      if (o.has("accessibilityText")) return liCmtText(o.opt("accessibilityText"));
     }
     return "";
   }
@@ -1664,8 +1664,8 @@ public class MainActivity extends Activity {
     Object who = j.opt("commenter");
     if ((type.endsWith("Comment") || j.has("commentary")) && who instanceof JSONObject) {
       JSONObject w = (JSONObject) who;
-      String text = liText(j.opt("commentary"));
-      String name = liText(w.opt("title"));
+      String text = liCmtText(j.opt("commentary"));
+      String name = liCmtText(w.opt("title"));
       String url = w.optString("navigationUrl", "");
       java.util.List<String> own = liIds(j.optString("entityUrn", j.optString("urn", "")), postId);
       if (!text.isEmpty() && !name.isEmpty() && !own.isEmpty() && !out.containsKey(own.get(0))) {
@@ -1676,7 +1676,7 @@ public class MainActivity extends Activity {
         if (pid != null) c.put("parentId", "urn:li:comment:(activity:" + postId + "," + pid + ")");
         c.put("author", name.trim());
         if (url.startsWith("https://www.linkedin.com/")) c.put("authorProfileUrl", url.replaceAll("\\?.*$", ""));
-        String head = liText(w.opt("subtitle"));
+        String head = liCmtText(w.opt("subtitle"));
         if (!head.isEmpty()) c.put("authorHeadline", head);
         c.put("text", text); c.put("isReply", pid != null); c.put("source", "app");
         out.put(own.get(0), c);
