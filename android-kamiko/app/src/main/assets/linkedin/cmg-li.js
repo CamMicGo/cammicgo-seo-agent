@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var VERSION = '2026.12.04-3';
+  var VERSION = '2026.12.04-4';
   if (window.__cmgLi && window.__cmgLi.version === VERSION) return;
 
   var env = { noLayout: !!window.__cmgLiNoLayout, delayScale: window.__cmgLiDelayScale == null ? 1 : window.__cmgLiDelayScale };
@@ -746,7 +746,8 @@
   /** Lines that are only a counter ("12", "12 réactions", "· 3 réponses"): never part of a comment's text. */
   var COUNTER_LINE_RX = /^(?:[•·|]\s*)*\d[\d\s.,]*\s*[kK]?(?:\s*(?:r[eé]actions?|reactions?|reacciones|reaktionen|reazioni|rea[cç][oõ]es|r[eé]ponses?|replies|reply|respuestas?|antworten|risposte|respostas?|likes?|j.aime|comments?|commentaires?|comentarios?|kommentare?|commenti))?(?:\s*[•·|])*$/i;
   function cleanCommentText(t) {
-    return lines(t).filter(function (x) { return !COUNTER_LINE_RX.test(x) && !/^[•·|]+$/.test(x) && !/^(modifi[eé]|edited|bearbeitet|editado|modificato)$/i.test(x); }).join('\n').replace(/\n?(…\s*)?(see more|voir plus|ver m[aá]s|mehr anzeigen)$/i, '').trim();
+    // "Suivre" / "Follow" buttons of the card are not text (seen live: every text started with "Suivre").
+    return lines(t).filter(function (x) { return !COUNTER_LINE_RX.test(x) && !/^[•·|]+$/.test(x) && !/^(modifi[eé]|edited|bearbeitet|editado|modificato)$/i.test(x) && !/^(\+\s*)?(suivre|follow|seguir|folgen|segui|s.abonner|abonn[eé]e?|following|suivi|se connecter|connect)$/i.test(x); }).join('\n').replace(/\n?(…\s*)?(see more|voir plus|ver m[aá]s|mehr anzeigen)$/i, '').trim();
   }
   /** Text that is empty or nothing but counters: the reader took the wrong element. */
   function counterOnly(t) { return !cleanCommentText(t); }
@@ -1039,6 +1040,33 @@
     }
     return r;
   }
+  /**
+   * Load-more labels drawn as plain text with a click handler on a parent (no button, no role): the smallest
+   * element carrying the label is clicked (the click reaches the handler).
+   */
+  function textLoaders(root, known) {
+    return qsa(root, 'span,div,p,li').filter(function (e) {
+      if (!vis(e) || known.some(function (k) { return k === e || k.contains(e) || e.contains(k); })) return false;
+      var t = (txt(e) || '').replace(/\s+/g, ' ').trim();
+      if (!t || t.length > 60 || !LOAD_MORE_RX.test(t) || /en premier|first|pertinents|relevant|r[eé]cents|recent/i.test(t)) return false;
+      // The smallest one: no child carries the whole label.
+      return !arr(e.children).some(function (ch) { return (txt(ch) || '').replace(/\s+/g, ' ').trim() === t; });
+    });
+  }
+  /** Short texts that look like load-more labels around the comments, with how they are drawn: to adapt the reader. */
+  function loaderHints(root) {
+    var HINT = /r[eé]ponse|repl|respuest|antwort|comment|plus|more|pr[eé]c[eé]d|previous|suivant|voir|afficher|charger|load|show|view/i;
+    var out = [], seen = {};
+    qsa(root, 'span,div,p,li,a,button,[role=button]').forEach(function (e) {
+      if (out.length >= 25 || !vis(e)) return;
+      var t = (txt(e) || '').replace(/\s+/g, ' ').trim();
+      if (!t || t.length > 50 || !HINT.test(t) || seen[t] || arr(e.children).some(function (ch) { return (txt(ch) || '').replace(/\s+/g, ' ').trim() === t; })) return;
+      seen[t] = 1;
+      var c = e.closest('button,a,[role=button],[role=link],[tabindex]');
+      out.push({ text: t, tag: e.tagName.toLowerCase(), clickable: c ? c.tagName.toLowerCase() + (attr(c, 'role') ? '[' + attr(c, 'role') + ']' : '') + (attr(c, 'tabindex') ? '[tabindex]' : '') : null, loader: LOAD_MORE_RX.test(t) });
+    });
+    return out;
+  }
   async function expandComments(scope, maxRounds, progress, expected, targetId, focus) {
     var done = typeof WeakSet !== 'undefined' ? new WeakSet() : { has: function () { return false; }, add: function () {} };
     var clicks = 0, stable = 0, last = -1, collected = {}, retries = new WeakMap(), extra = 0, declared = {}, focusFound = false, focusDone = false;
@@ -1056,6 +1084,7 @@
     for (var round = 0; round < maxRounds; round++) {
       if (stopRequested()) break;  // "Stop and build the report" on the phone or linkedin_job_stop
       var pool = lroot === scope ? controls(scope) : controls(scope).concat(controls(lroot).filter(function (e) { return !scope.contains(e); }));
+      pool = pool.concat(textLoaders(lroot, pool));
       var targets = pool.filter(function (e) {
         if (isOverflow(e)) return false;
         // Never a link to another page: the read would be lost with the page.
@@ -1207,6 +1236,11 @@
         if (!/^recent$/.test(sw)) { var ns = await sortFromNotice(scope); if (ns) sw = ns; }
       }
       if (sw === 'recent' || sw === 'relevant' || sw === 'recent_from_notice') {
+        // LinkedIn redraws the list after a sort change: the element read before can be gone (seen live: the
+        // "Most recent" pass read 0). The post and its comment list are found again.
+        if (!scope.isConnected || !commentBlocks(scope).length) {
+          await waitFor(function () { invalidate(); var r2 = resolveScope(o); if (r2.scope) scope = widenForComments(r2.scope); return scope.isConnected && commentBlocks(scope).length; }, 8000, 400);
+        }
         var exp2 = await expandComments(scope, rounds, progress, post.commentCount, o.targetCommentId, focus);
         if (o.targetCommentId && markReplyTarget(scope, o.targetCommentId)) return {status:'ok', targetFound:true};
         addDeclared(exp2.declared);
@@ -1282,6 +1316,7 @@
     };
     // Comments still missing: list the reply / load-more controls left on the page (labels only) so the next
     // fix targets what LinkedIn really shows.
+    if (!complete) res.loaderHints = loaderHints(scope.closest('[role=dialog],[aria-modal=true],dialog[open]') || document.body);
     if (!complete) res.unclickedControls = controls(scope.closest('[role=dialog],[aria-modal=true],dialog[open]') || document.body).filter(function (e) { var t = (ownText(e) || label(e) || '').trim(); return t.length < 60 && /r[eé]ponse|repl|respuesta|antwort|commentaire|comment|more|plus|previous|pr[eé]c[eé]dent/i.test(t) && !/^(r[eé]pondre|reply|responder|antworten|commenter|comment)$/i.test(t) && !isOverflow(e); }).slice(0, 12).map(function (e) { return (ownText(e) || label(e)).trim().slice(0, 60); });
     if (res.status !== 'ok' || o.diagnose) res.diagnostics = { page: pageState(), dom: domShape({ commentBlocks: commentBlocks(scope).length, replyControls: replyButtons(scope).length, documentCommentBlocks: commentBlocks(document).length, postsOnPage: findPosts().posts.length, replySamples: replyButtons(document).slice(0, 3).map(function (r) { var path = []; for (var q = r; q && q !== document.body && path.length < 14; q = q.parentElement) path.push(q.tagName.toLowerCase() + (attr(q, 'role') ? '[' + attr(q, 'role') + ']' : '') + (q === scope ? '*' : '')); return { label: (label(r) || ownText(r)).slice(0, 40), inScope: scope.contains(r), path: path.join('<') }; }) }) };
     else res.diagnostics = { clicks: clickLog.slice(-20) };
