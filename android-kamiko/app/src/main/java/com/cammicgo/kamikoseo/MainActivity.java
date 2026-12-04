@@ -125,7 +125,7 @@ public class MainActivity extends Activity {
    */
   static volatile boolean foreground = false, linkedinControlOn = false;
   private String linkedinBusyJob;
-  private long linkedinBusySince;
+  private volatile long linkedinBusySince;
   private Button linkedinMcpControlButton;
   private String linkedinLastPollError = "";
   private final Runnable linkedinPoll = new Runnable() {
@@ -1632,6 +1632,174 @@ public class MainActivity extends Activity {
     } catch (Exception e) { return null; }
   }
 
+
+  // ------------------------------------------------------------------ comments read by the app itself
+  private static String liCmtText(Object v) {
+    if (v == null || v == JSONObject.NULL) return "";
+    if (v instanceof String) return (String) v;
+    if (v instanceof JSONObject) {
+      JSONObject o = (JSONObject) v;
+      if (o.has("text")) return liCmtText(o.opt("text"));
+      if (o.has("attributedText")) return liCmtText(o.opt("attributedText"));
+      if (o.has("accessibilityText")) return liCmtText(o.opt("accessibilityText"));
+    }
+    return "";
+  }
+
+  private static java.util.List<String> liIds(String s, String postId) {
+    java.util.List<String> out = new java.util.ArrayList<>();
+    java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d{12,22})").matcher(s == null ? "" : s);
+    while (m.find()) if (!m.group(1).equals(postId)) out.add(m.group(1));
+    return out;
+  }
+
+  /** Every comment found in one answer of LinkedIn's data service (normalized or not), and the highest total seen. */
+  private static void liWalkComments(Object o, String postId, java.util.LinkedHashMap<String, JSONObject> out, long[] total, int depth) throws Exception {
+    if (o == null || depth > 9) return;
+    if (o instanceof JSONArray) { JSONArray a = (JSONArray) o; for (int i = 0; i < a.length(); i++) liWalkComments(a.opt(i), postId, out, total, depth + 1); return; }
+    if (!(o instanceof JSONObject)) return;
+    JSONObject j = (JSONObject) o;
+    for (String k : new String[]{"numComments", "totalComments"}) if (j.has(k) && j.opt(k) instanceof Number) total[0] = Math.max(total[0], j.optLong(k));
+    String type = j.optString("$type", "");
+    Object who = j.opt("commenter");
+    if ((type.endsWith("Comment") || j.has("commentary")) && who instanceof JSONObject) {
+      JSONObject w = (JSONObject) who;
+      String text = liCmtText(j.opt("commentary"));
+      String name = liCmtText(w.opt("title"));
+      String url = w.optString("navigationUrl", "");
+      java.util.List<String> own = liIds(j.optString("entityUrn", j.optString("urn", "")), postId);
+      if (!text.isEmpty() && !name.isEmpty() && !own.isEmpty() && !out.containsKey(own.get(0))) {
+        java.util.List<String> par = liIds(j.optString("parentCommentUrn", j.optString("*parentComment", "")), postId);
+        String pid = !par.isEmpty() ? par.get(par.size() - 1) : own.size() > 1 ? own.get(1) : null;
+        JSONObject c = new JSONObject();
+        c.put("commentId", "urn:li:comment:(activity:" + postId + "," + own.get(0) + ")");
+        if (pid != null) c.put("parentId", "urn:li:comment:(activity:" + postId + "," + pid + ")");
+        c.put("author", name.trim());
+        if (url.startsWith("https://www.linkedin.com/")) c.put("authorProfileUrl", url.replaceAll("\\?.*$", ""));
+        String head = liCmtText(w.opt("subtitle"));
+        if (!head.isEmpty()) c.put("authorHeadline", head);
+        c.put("text", text); c.put("isReply", pid != null); c.put("source", "app");
+        out.put(own.get(0), c);
+      }
+    }
+    java.util.Iterator<String> it = j.keys();
+    while (it.hasNext()) { Object v = j.opt(it.next()); if (v instanceof JSONObject || v instanceof JSONArray) liWalkComments(v, postId, out, total, depth + 1); }
+  }
+
+  /**
+   * Asks LinkedIn's data service for every comment and reply of the post (pages of 50, 2-4 s apart) with the
+   * WebView's session, and merges them into the page's result by comment id (the page's version, with photo,
+   * wins). What each address answered is kept in result.nativeComments.
+   */
+  private void liNativeComments(String id, JSONObject r, String postUrl, String agent) throws Exception {
+    java.util.regex.Matcher pm = java.util.regex.Pattern.compile("(?:activity|ugcPost|share)(?::|%3A|-)(\\d{8,22})").matcher(postUrl + " " + r.optString("postUrl"));
+    if (!pm.find()) return;
+    String postId = pm.group(1);
+    JSONObject h = new JSONObject();
+    String ck = CookieManager.getInstance().getCookie("https://www.linkedin.com/");
+    java.util.regex.Matcher jm = ck == null ? null : java.util.regex.Pattern.compile("JSESSIONID=\"?([^\";]+)").matcher(ck);
+    if (jm == null || !jm.find()) { r.put("nativeComments", new JSONObject().put("used", false).put("reason", "no_session")); return; }
+    h.put("csrf-token", jm.group(1)).put("Accept", "application/vnd.linkedin.normalized+json+2.1").put("x-restli-protocol-version", "2.0.0").put("x-li-lang", "fr_FR");
+    String act = "urn:li:activity:" + postId;
+    String sd = java.net.URLEncoder.encode("urn:li:fsd_socialDetail:(" + act + "," + act + ",urn:li:highlightedReply:-)", "UTF-8");
+    String[] bases = {
+      "https://www.linkedin.com/voyager/api/voyagerSocialDashComments?decorationId=com.linkedin.voyager.dash.deco.social.CommentsV2-31&count=50&numReplies=20&q=comments&socialDetailUrn=" + sd + "&sortOrder=REVERSE_CHRONOLOGICAL&start=",
+      "https://www.linkedin.com/voyager/api/voyagerSocialDashComments?count=50&numReplies=20&q=comments&socialDetailUrn=" + sd + "&sortOrder=REVERSE_CHRONOLOGICAL&start=",
+      "https://www.linkedin.com/voyager/api/feed/comments?count=50&q=comments&sortOrder=REVERSE_CHRONOLOGICAL&updateId=activity:" + postId + "&start=",
+    };
+    JSONArray probes = new JSONArray();
+    java.util.LinkedHashMap<String, JSONObject> got = new java.util.LinkedHashMap<>();
+    long[] total = {-1};
+    int pages = 0; String stop = "end";
+    for (String base : bases) {
+      String[] info = new String[2];
+      String body = liGetVerbose(base + "0", h, agent, info);
+      int before = got.size();
+      if (body != null) try { liWalkComments(new JSONObject(body), postId, got, total, 0); } catch (Exception e) { info[1] = "parse: " + e.getMessage(); }
+      JSONObject p = new JSONObject().put("url", base.replaceAll("\\?.*", "")).put("status", info[0]).put("read", got.size() - before).put("total", total[0] < 0 ? JSONObject.NULL : total[0]);
+      if (info[1] != null) p.put("error", info[1].length() > 300 ? info[1].substring(0, 300) : info[1]);
+      probes.put(p);
+      if (got.size() == before) continue;
+      pages = 1;
+      for (int start = 50; pages < 40; start += 50, pages++) {
+        if (liStopRequested) { stop = "stopped"; break; }
+        if (total[0] > 0 && got.size() >= total[0]) break;
+        linkedinBusySince = System.currentTimeMillis();
+        Thread.sleep(2000 + (long) (Math.random() * 2000));
+        String nb = liGetVerbose(base + start, h, agent, new String[2]);
+        if (nb == null) { stop = "http_error"; break; }
+        int b2 = got.size();
+        try { liWalkComments(new JSONObject(nb), postId, got, total, 0); } catch (Exception e) { stop = "parse"; break; }
+        if (got.size() == b2) break;
+        final int n = got.size(); final long t = total[0];
+        ui.post(() -> { if (linkedinStopButton != null) linkedinStopButton.setText(I18n.t(this, "li_stop_report") + " · " + n + (t > 0 ? " / " + t : "") + (fr() ? " commentaires" : " comments")); });
+      }
+      break;
+    }
+    JSONObject nat = new JSONObject().put("used", !got.isEmpty()).put("read", got.size()).put("total", total[0] < 0 ? JSONObject.NULL : total[0]).put("pages", pages).put("stop", stop).put("probes", probes);
+    r.put("nativeComments", nat);
+    if (got.isEmpty()) return;
+    // Merge: the page's comments stay (with photo); new ones are added; replies get their parent's name.
+    JSONArray list = r.optJSONArray("comments"); if (list == null) { list = new JSONArray(); r.put("comments", list); }
+    java.util.HashMap<String, JSONObject> byNum = new java.util.HashMap<>();
+    for (int i = 0; i < list.length(); i++) { JSONObject c = list.optJSONObject(i); if (c == null) continue; java.util.List<String> ids = liIds(c.optString("commentId"), postId); if (!ids.isEmpty()) byNum.put(ids.get(ids.size() - 1), c); }
+    int added = 0;
+    for (java.util.Map.Entry<String, JSONObject> e : got.entrySet()) if (!byNum.containsKey(e.getKey())) { byNum.put(e.getKey(), e.getValue()); list.put(e.getValue()); added++; }
+    int top = 0, rep = 0;
+    java.util.HashMap<String, Integer> repliesOf = new java.util.HashMap<>();
+    for (int i = 0; i < list.length(); i++) {
+      JSONObject c = list.optJSONObject(i); if (c == null) continue;
+      if (c.optBoolean("isReply")) {
+        rep++;
+        java.util.List<String> pids = liIds(c.optString("parentId"), postId);
+        if (!pids.isEmpty()) { String pk = pids.get(pids.size() - 1); repliesOf.merge(pk, 1, Integer::sum); JSONObject parent = byNum.get(pk); if (parent != null && !c.has("parentAuthor")) c.put("parentAuthor", parent.optString("author")); }
+      } else top++;
+    }
+    for (java.util.Map.Entry<String, Integer> e : repliesOf.entrySet()) { JSONObject parent = byNum.get(e.getKey()); if (parent != null) parent.put("repliesRead", Math.max(parent.optInt("repliesRead"), e.getValue())); }
+    nat.put("added", added);
+    r.put("retrieved", list.length()); r.put("readOnPage", list.length()); r.put("topLevel", top); r.put("replies", rep);
+    r.put("commentSource", "linkedin_app+page");
+    JSONObject post = r.optJSONObject("post");
+    if (total[0] > 0) {
+      r.put("displayedCount", total[0]);
+      if (post != null && (post.isNull("commentCount") || !post.has("commentCount"))) { post.put("commentCount", total[0]); post.put("commentCountSource", "linkedin_api"); }
+      JSONObject checks = r.optJSONObject("checks");
+      boolean all = list.length() >= total[0];
+      if (checks != null) checks.put("countMatches", all);
+      if (all && checks != null && checks.optBoolean("textsClean") && checks.optBoolean("authorVerified")) {
+        checks.put("threadsComplete", true);
+        r.put("complete", true); r.put("partial", false); r.remove("incompleteReasons"); r.remove("incompleteThreads"); r.put("note", JSONObject.NULL);
+      }
+    }
+  }
+
+  /** liGet that also says what went wrong: info[0] = HTTP status, info[1] = error or start of LinkedIn's answer. */
+  private static String liGetVerbose(String url, JSONObject headers, String agent, String[] info) {
+    java.net.HttpURLConnection c = null;
+    try {
+      c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+      c.setConnectTimeout(15000); c.setReadTimeout(25000); c.setInstanceFollowRedirects(false);
+      java.util.Iterator<String> it = headers.keys();
+      while (it.hasNext()) { String k = it.next(); c.setRequestProperty(k, headers.optString(k)); }
+      String cookie = CookieManager.getInstance().getCookie("https://www.linkedin.com/");
+      if (cookie != null) c.setRequestProperty("Cookie", cookie);
+      if (!agent.isEmpty()) c.setRequestProperty("User-Agent", agent);
+      int code = c.getResponseCode(); info[0] = String.valueOf(code);
+      String ct = c.getContentType() == null ? "" : c.getContentType();
+      if (code != 200 || !ct.contains("json")) {
+        java.io.InputStream es = code >= 400 ? c.getErrorStream() : c.getInputStream();
+        if (es != null) { byte[] eb = new byte[300]; int en = es.read(eb); if (en > 0) info[1] = ct + " " + new String(eb, 0, en, "UTF-8"); es.close(); }
+        return null;
+      }
+      try (java.io.InputStream in = c.getInputStream()) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(); byte[] buf = new byte[16384]; int n;
+        while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); if (out.size() > 4_000_000) break; }
+        return out.toString("UTF-8");
+      }
+    } catch (Throwable e) { info[1] = String.valueOf(e); return null; }
+    finally { if (c != null) c.disconnect(); }
+  }
+
   private void liStartNative(String id, JSONObject fr, int expected) {
     liNativeJob = id; liNativeDone = null;
     final String given = fr.optString("url", "");
@@ -2104,7 +2272,17 @@ public class MainActivity extends Activity {
     JSONObject opts = liOpts(job);
     String postUrl = opts.optString("postUrl", "");
     if (navigate && !isLinkedInPostUrl(postUrl)) { finishLinkedInJob(id, null, "Invalid LinkedIn post URL"); return; }
-    Runnable read = () -> liCommentsStep(id, "readComments", opts, 0, (r, err) -> finishLiWithThumbs(id, r, liError(r, err)));
+    Runnable read = () -> liCommentsStep(id, "readComments", opts, 0, (r, err) -> {
+      // The page shows a part of the comments only (live: 30 of 221, its own requests to LinkedIn's data service
+      // timed out): the app itself then asks LinkedIn for every comment and reply, like the reaction fast read.
+      boolean one = !opts.optString("threadCommentId", "").isEmpty() || !opts.optString("threadAuthor", "").isEmpty();
+      if (r != null && err == null && !one && !r.optBoolean("complete")) {
+        final String agent = linkedinWeb == null ? "" : linkedinWeb.getSettings().getUserAgentString();
+        new Thread(() -> { try { liNativeComments(id, r, postUrl, agent); } catch (Throwable t) { try { r.put("nativeCommentsError", String.valueOf(t)); } catch (Exception ignored) {} } ui.post(() -> finishLiWithThumbs(id, r, liError(r, null))); }, "li-comments").start();
+        return;
+      }
+      finishLiWithThumbs(id, r, liError(r, err));
+    });
     if (!navigate) { read.run(); return; }
     runLi(id, "targetOpen", opts, 8000, (t, e) -> { if (t != null && t.optBoolean("open")) read.run(); else liLoad(id, postUrl, read); });
   }
