@@ -18,7 +18,9 @@ export async function POST(req:NextRequest){
   const device=await deviceFromAuthorization(req.headers.get('authorization'));
   if(!device)return NextResponse.json({error:'Unauthorized'},{status:401});
   const body=await req.text();
-  if(body.length>250000)return NextResponse.json({error:'Result too large'},{status:413});
+  // Big posts: 200+ comments with headlines and photo links weigh several hundred KB (live 4 Dec: 413, the job
+  // stayed "running" forever). Vercel accepts up to 4.5 MB.
+  if(body.length>4000000)return NextResponse.json({error:'Result too large ('+body.length+' characters)'},{status:413});
   const data=JSON.parse(body);
   if(typeof data.id!=='string'||(data.error!==undefined&&typeof data.error!=='string'))return NextResponse.json({error:'Invalid payload'},{status:400});
   if(data.progress===true){

@@ -796,7 +796,7 @@ public class MainActivity extends Activity {
           + "\n\nDemandes de transcription : " + prettyJson(prefs.getString("progress", "null"))
           + "\n\nTâches LinkedIn : " + prettyJson(prefs.getString("linkedinAssistantHistory", "[]"))
           + "\n\nMétadonnées MCP : " + prettyJson(prefs.getString("mcpDebugHistory", "[]"));
-      showDiagnostic(localizedMcpDiagnosticTitle(), report);
+      showMcpDiagnostic(localizedMcpDiagnosticTitle(), linkedInHistoryText(prefs) + "\n\n" + report);
     });
     h.addView(diagnostics, new LinearLayout.LayoutParams(-1, -2));
     clearHistory = withIcon(flat(t("delete_selected", 0), RED), UiIcons.Kind.TRASH, RED);
@@ -3425,18 +3425,41 @@ public class MainActivity extends Activity {
     if (id != null && id.equals(linkedinBusyJob)) linkedinBusyJob = null;
     linkedinPollBusy = false;
     worker.execute(() -> {
-      try {
-        JSONObject body = new JSONObject();
-        body.put("id", id);
-        if (error != null) body.put("error", error);
-        // Diagnostics travel with failures too (what LinkedIn showed), never file contents.
-        if (result != null) body.put("result", result);
-        String resp = RelayClient.request("POST", "/api/devices/linkedin", RelayClient.token(this), body.toString());
-        JSONObject rj = new JSONObject(resp);
-        String reportUrl = rj.optString("reportUrl", "");
-        String reportFile = rj.optString("reportFile", "");
-        if (reportUrl.startsWith("https://")) ui.post(() -> liSaveReportUrl(id, reportUrl, reportFile));
-      } catch (Exception e) { android.util.Log.w("CamMicGoLinkedIn", "Relay result failed", e); }
+      // Live 4 Dec: a 221-comment result was refused (too large) and the failure was only logged: the job stayed
+      // "running" on the server for good. Now: 3 attempts, then a lighter result, then at least the error itself.
+      String lastFailure = null;
+      for (int attempt = 0; attempt < 5; attempt++) {
+        try {
+          JSONObject body = new JSONObject();
+          body.put("id", id);
+          String err = error;
+          if (attempt >= 3 && result != null) {
+            // Lighter: no diagnostics, no click traces, no page samples (the comments themselves are kept).
+            JSONObject light = new JSONObject(result.toString());
+            for (String k : new String[]{"diagnostics", "clickTraces", "loaderHints", "api", "afterSort", "unclickedControls", "reportMarkdown"}) light.remove(k);
+            if (attempt == 4) light = null;
+            if (light != null) body.put("result", light);
+            if (light == null) err = (error == null ? "" : error + " · ") + "the phone could not send its result: " + lastFailure;
+          } else if (result != null) body.put("result", result);
+          if (err != null) body.put("error", err.length() > 1400 ? err.substring(0, 1400) : err);
+          String resp = RelayClient.request("POST", "/api/devices/linkedin", RelayClient.token(this), body.toString());
+          JSONObject rj = new JSONObject(resp);
+          String reportUrl = rj.optString("reportUrl", "");
+          String reportFile = rj.optString("reportFile", "");
+          if (reportUrl.startsWith("https://")) ui.post(() -> liSaveReportUrl(id, reportUrl, reportFile));
+          if (attempt > 0) { String note = "Résultat envoyé à la tentative " + (attempt + 1) + " (avant : " + lastFailure + ")"; ui.post(() -> linkedinLastPollError = note); }
+          return;
+        } catch (Exception e) {
+          int size = result == null ? 0 : result.toString().length();
+          lastFailure = e.getMessage() + " (" + size + " caractères)";
+          android.util.Log.w("CamMicGoLinkedIn", "Relay result failed", e);
+          String shown = "Envoi du résultat " + id + " refusé : " + lastFailure;
+          ui.post(() -> { linkedinLastPollError = shown; recordLinkedInActivity(id, "", "failed", shown, ""); });
+          String m = String.valueOf(e.getMessage());
+          if (m.contains("too large") && attempt < 3) attempt = 2;  // straight to the lighter result
+          try { Thread.sleep(2000L * (attempt + 1)); } catch (InterruptedException ie) { return; }
+        }
+      }
     });
   }
 
@@ -4519,6 +4542,59 @@ public class MainActivity extends Activity {
   private static String prettyJson(String raw) {
     try { String t = raw == null ? "" : raw.trim(); return t.startsWith("[") ? new JSONArray(t).toString(2) : t.startsWith("{") ? new JSONObject(t).toString(2) : raw; }
     catch (Exception e) { return raw; }
+  }
+
+  /** LinkedIn requests, newest first, one readable line each (time, request, state, error). */
+  private String linkedInHistoryText(SharedPreferences prefs) {
+    StringBuilder b = new StringBuilder(fr() ? "Historique des demandes LinkedIn" : "LinkedIn request history");
+    try {
+      JSONArray list = new JSONArray(prefs.getString("linkedinAssistantHistory", "[]"));
+      if (list.length() == 0) b.append(fr() ? "\n(vide)" : "\n(empty)");
+      java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("dd/MM HH:mm:ss", java.util.Locale.FRANCE);
+      for (int i = list.length() - 1; i >= 0; i--) {
+        JSONObject e = list.optJSONObject(i);
+        if (e == null) continue;
+        b.append("\n• ").append(e.optLong("at") > 0 ? f.format(new Date(e.optLong("at"))) : "—")
+          .append(" · ").append(e.optString("operation", "?"))
+          .append(" · ").append(localizedJobStatus(e.optString("status")));
+        String id = e.optString("id");
+        if (id.length() >= 8) b.append(" · ").append(id.substring(0, 8));
+        if (!e.optString("error").isEmpty()) b.append("\n   ").append(e.optString("error"));
+      }
+    } catch (Exception ignored) {}
+    return b.toString();
+  }
+
+  /** The MCP diagnostic: history first, with Copy and "Clear history" (asks first). */
+  private void showMcpDiagnostic(String title, String report) {
+    boolean fr = fr();
+    AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title).setMessage(report)
+        .setPositiveButton(fr ? "Fermer" : "Close", null)
+        .setNeutralButton(fr ? "Copier" : "Copy", null)
+        .setNegativeButton(fr ? "Effacer l'historique" : "Clear history", null).create();
+    dialog.setOnShowListener(d -> {
+      TextView msg = dialog.findViewById(android.R.id.message);
+      if (msg != null) { msg.setTextIsSelectable(true); msg.setTextSize(12); msg.setTypeface(Typeface.MONOSPACE); }
+      dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+        android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText(title, title + "\n\n" + report));
+        Toast.makeText(this, fr ? "Diagnostic copié." : "Diagnostics copied.", Toast.LENGTH_SHORT).show();
+      });
+      dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> new AlertDialog.Builder(this)
+        .setTitle(fr ? "Effacer l'historique ?" : "Clear history?")
+        .setMessage(fr ? "Les demandes LinkedIn, les métadonnées MCP et la dernière erreur affichées ici seront effacées de ce téléphone. Les rapports et les tâches en cours ne sont pas touchés." : "LinkedIn requests, MCP metadata and the last error shown here are removed from this phone. Reports and running tasks are not affected.")
+        .setPositiveButton(fr ? "Effacer" : "Clear", (x, y) -> {
+          SharedPreferences prefs = RelayClient.prefs(this);
+          prefs.edit().putString("linkedinAssistantHistory", "[]").putString("mcpDebugHistory", "[]").apply();
+          linkedinLastPollError = "";
+          historySelected.clear(); historyShown = null;
+          if (historyList != null) refreshHistory(prefs);
+          dialog.dismiss();
+          Toast.makeText(this, fr ? "Historique effacé." : "History cleared.", Toast.LENGTH_SHORT).show();
+        })
+        .setNegativeButton(fr ? "Annuler" : "Cancel", null).show());
+    });
+    dialog.show();
   }
 
   /** Diagnostic dialog with selectable text, Copy and Share (the content is already redacted: no tokens, no request bodies). */
