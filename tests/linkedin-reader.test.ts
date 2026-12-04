@@ -733,7 +733,7 @@ test('fixture (live, 4 Dec): comments drawn only after scrolling, counter split 
   assert.equal(w.document.querySelectorAll('article.cm').length,0,'no comment before scrolling');
   const r=await li.readComments({postUrl:MENSCH});
   assert.equal(r.status,'ok',JSON.stringify(r.diagnostics));
-  assert.equal(r.readerVersion,'2026.12.04-5');
+  assert.equal(r.readerVersion,'2026.12.04-6');
   assert.equal(r.scope,'urn');
   assert.equal(r.post.author,'Arthur Mensch','the post, not a comment carrying the post id');
   assert.match(r.post.text,/annonce/);
@@ -762,7 +762,7 @@ test('fixture (live layout, 4 Dec): comment text wrapped in a role=button and co
   assert.match(html,/role="button" tabindex="0" class="cm-body"/);
   const {w,li}=page('',MENSCH,{html});
   const r=await li.readComments({postUrl:MENSCH});
-  assert.equal(r.readerVersion,'2026.12.04-5');
+  assert.equal(r.readerVersion,'2026.12.04-6');
   assert.equal(r.retrieved,14,JSON.stringify(r.badTexts));
   for(const c of r.comments)assert.match(c.text,/fixture\)/,`${c.author}: ${c.text}`);
   assert.equal(r.comments.find((c:Li)=>c.author==='Thierry Fautier').reactionCount,12);
@@ -778,7 +778,7 @@ test('fixture (live, 13:25): "Suivre" not in texts, load-more drawn as plain tex
   assert.match(html,/<div onclick="openReplies/);
   const {w,li}=page('',MENSCH,{html});
   const r=await li.readComments({postUrl:MENSCH});
-  assert.equal(r.readerVersion,'2026.12.04-5');
+  assert.equal(r.readerVersion,'2026.12.04-6');
   assert.ok(r.comments.every((c:Li)=>!/Suivre/.test(c.text)),JSON.stringify(r.comments.map((c:Li)=>c.text)));
   const th=r.comments.find((c:Li)=>c.author==='Thierry Fautier');
   assert.equal(th.repliesRead,8);
@@ -801,10 +801,25 @@ test('fixture (live, 14:14): "Les plus pertinents" shows a few comments; after s
   const {w,li}=page('',MENSCH,{html:html2});
   assert.equal(w.document.querySelectorAll('article.cm').length,2);
   const r=await li.readComments({postUrl:MENSCH});
-  assert.equal(r.readerVersion,'2026.12.04-5');
+  assert.equal(r.readerVersion,'2026.12.04-6');
   assert.deepEqual(plain(r.post.commentPasses.map((p:Li)=>p.sort)),['relevant','recent']);
   assert.equal(r.retrieved,14,JSON.stringify({passes:r.post.commentPasses,afterSort:r.afterSort}));
   assert.equal(r.comments.find((c:Li)=>c.author==='Thierry Fautier').repliesRead,8);
+  assert.equal(r.complete,true);
+  noForbiddenClicks(w);
+});
+
+test('fixture (live, 15:00): comments loaded 10 by 10 when the last one is scrolled into view (the page scrolls inside <main>, not the window); counter outside the post card — all 30 read', async ()=>{
+  const card=(n:number)=>`<article class="cm" data-id="urn:li:comment:(activity:7534187042025480192,75342000000000${2000+n})"><a href="https://www.linkedin.com/in/p${n}/"><img src="https://media.licdn.com/dms/image/v2/p${n}/profile-displayphoto/0.jpg" alt=""></a><div><a href="https://www.linkedin.com/in/p${n}/"><span>Personne ${n}</span></a></div><div>Titre ${n}</div><div>3 h</div><div><span>Commentaire numéro ${n} (fixture).</span></div><div><button aria-label="Réagir avec J’aime" onclick="window.__likeClicked=true">J’aime</button><button>Répondre</button></div></article>`;
+  const html=`<!doctype html><html lang="fr"><body><main tabindex="-1"><div componentkey="urn:li:activity:7534187042025480192"><div><a href="https://www.linkedin.com/in/arthur-mensch/"><span>Arthur Mensch</span></a><div>CEO</div><div>1 j</div></div><div><span dir="ltr">Texte du post (fixture) assez long pour être un post.</span></div><div><button aria-label="4 782 réactions">4 782</button></div><div><button aria-label="Commenter">Commenter</button><button>Republier</button></div></div>
+   <div class="social"><span aria-label="30 commentaires"><svg></svg>30</span></div><section id="list">${[1,2,3,4,5,6,7,8,9,10].map(card).join('')}</section></main>
+   <script>var shown=10;window.scrollBy=function(){};var CARD=${JSON.stringify(card(0))};
+   HTMLElement.prototype.scrollIntoView=function(o){if(this.classList&&this.classList.contains('cm')&&o&&o.block==='end'&&this===document.querySelector('#list article:last-child')&&shown<30){var h='';for(var i=shown+1;i<=shown+10;i++)h+=CARD.split('p0/').join('p'+i+'/').replace('Personne 0','Personne '+i).replace('Titre 0','Titre '+i).replace('numéro 0','numéro '+i).replace('753420000000002000','75342000000000'+(2000+i));shown+=10;document.getElementById('list').insertAdjacentHTML('beforeend',h);}};</script></body></html>`;
+  const {w,li}=page('',MENSCH,{html});
+  const r=await li.readComments({postUrl:MENSCH});
+  assert.equal(r.readerVersion,'2026.12.04-6');
+  assert.equal(r.post.commentCount,30,'counter read outside the post card');
+  assert.equal(r.retrieved,30,JSON.stringify({dom:w.document.querySelectorAll("article.cm").length,a:r.comments.map((c:Li)=>c.author+"|"+c.commentId)}));
   assert.equal(r.complete,true);
   noForbiddenClicks(w);
 });
