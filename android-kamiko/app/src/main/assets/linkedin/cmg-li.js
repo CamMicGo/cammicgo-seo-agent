@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var VERSION = '2026.11.24-3';
+  var VERSION = '2026.12.04-1';
   if (window.__cmgLi && window.__cmgLi.version === VERSION) return;
 
   var env = { noLayout: !!window.__cmgLiNoLayout, delayScale: window.__cmgLiDelayScale == null ? 1 : window.__cmgLiDelayScale };
@@ -349,6 +349,23 @@
     return commentBlocks(scope).some(function (b) { return b.block !== scope && b.block !== e && b.block.contains(e) && !e.contains(b.reply); });
   }
   function lca(a, b) { for (var p = a; p; p = p.parentElement) if (p.contains(b)) return p; return null; }
+  /**
+   * The line above a post that names someone else ("Alfonso Villegas a commenté ce post", "X likes this",
+   * "Suggested"): that person is not the author. Real case: post urn:li:activity:7534187042025480192 was
+   * attributed to the commenter shown in this line instead of its author.
+   */
+  var CONTEXT_RX = /(\ba comment[eé]|\bont comment[eé]|\ba aim[eé]|\baime(nt)? (ceci|ce post|cette publication|[cç]a)\b|\ba r[eé]agi|\bont r[eé]agi|\ba republi[eé]|\ba partag[eé]|\ba soutenu|\ba c[eé]l[eé]br[eé]|\btrouve(nt)? (ceci|cela)|\bcommented on\b|\blikes? this\b|\bloves? this\b|\bcelebrates? this\b|\bsupports? this\b|\bfinds? this\b|\breacted to this\b|\breposted\b|\breplied\b|\bcoment[oó]\b|\ble gusta\b|\ble encanta\b|\bha compartido\b|\bhat (das )?kommentiert\b|\bgef[aä]llt\b|\bha commentato\b|\bpiace a\b|\bcomentou\b|\bcurtiu\b)/i;
+  function inContextHeader(l, c) {
+    for (var p = l.parentElement, d = 0; p && p !== c && d < 5; p = p.parentElement, d++) {
+      if (/update-components-header|feed-shared-header|social-context|context-header/i.test(cls(p) + ' ' + attr(p, 'data-view-name'))) return true;
+      var t = txt(p);
+      if (t.length > 220) return false;
+      if (lines(t).some(function (x) { return CONTEXT_RX.test(x); })) return true;
+    }
+    return false;
+  }
+  /** Profile links that can be the post's author: not navigation, not the "X commented on this" line, not a comment. */
+  function authorLinks(c) { return qsa(c, PROFILE_LINK).filter(function (l) { return !isChrome(l) && !inContextHeader(l, c) && !inCommentBlock(l, c); }); }
 
   /** Post containers by three independent strategies: action bars, URNs, legacy selectors. */
   function findPosts(root) {
@@ -364,7 +381,7 @@
         if (count(p, ['comment']) > 1 || count(p, ['repost']) > 1 || count(p, ['commentCount']) > 1) break;
         max = p;
       }
-      var actor = qsa(max, PROFILE_LINK).filter(function (l) { return vis(l) && !isChrome(l) && before(l, a) && !inCommentBlock(l, max); })[0];
+      var actor = qsa(max, PROFILE_LINK).filter(function (l) { return vis(l) && !isChrome(l) && before(l, a) && !inCommentBlock(l, max) && !inContextHeader(l, max); })[0];
       if (!actor) return;
       var c = lca(actor, a);
       if (c && txt(c).length >= 40) { found.push({ el: c, actor: actor, via: 'actionBar' }); strategies.actionBar++; }
@@ -441,7 +458,10 @@
   var BODY_SEL = '[class*="commentary"],[class*="update-components-text"],[class*="feed-shared-text"],[class*="feed-shared-inline-show-more-text"],[data-view-name*="commentary"],[data-testid*="commentary"],[data-test-id*="commentary"],[dir="ltr"],[dir="auto"]';
   function extractPost(p) {
     var c = p.el;
-    var actor = p.actor || qsa(c, PROFILE_LINK).filter(function (l) { return !isChrome(l); })[0] || null;
+    var actor = p.actor || authorLinks(c)[0] || qsa(c, PROFILE_LINK).filter(function (l) { return !isChrome(l) && !inContextHeader(l, c); })[0] || null;
+    // The person of the "X commented on this" line, kept apart so it is never taken for the author.
+    var contextActor = qsa(c, PROFILE_LINK).filter(function (l) { return !isChrome(l) && inContextHeader(l, c); })
+      .map(function (l) { return nameLines(l)[0] || cleanName(label(l) || attr(l.querySelector('img'), 'alt')); }).filter(Boolean)[0] || '';
     var info = actor ? actorInfo(actor, c) : { name: '', profileUrl: '', photoUrl: '' };
     var actorBox = actor ? qsa(c, PROFILE_LINK).filter(function (a) { return profileUrl(a.href || attr(a, 'href')) === info.profileUrl; }).reduce(function (acc, a) { return acc ? lca(acc, a) : a; }, null) : null;
     if (actorBox === c) actorBox = actor;
@@ -506,6 +526,7 @@
       commentCount: counts.comments,
       repostCount: counts.reposts,
       detectedBy: Object.keys(p.vias || {}),
+      contextActor: contextActor && contextActor !== info.name ? contextActor : undefined,
       video: video || undefined,
     };
   }
@@ -689,7 +710,35 @@
   }
 
   // ---------------------------------------------------------------- comments
-  var LOAD_MORE_RX = /^(load|show|view|see|voir|afficher|charger|mostrar|ver|cargar|weitere|mehr|alle)\b.{0,40}\b(comments?|commentaires?|replies|reply|r[eé]ponses?|previous|pr[eé]c[eé]dent(e)?s?|more|plus|comentarios|respuestas|kommentare|antworten)\b|^\d+\s+(replies|reply|r[eé]ponses?|respuestas?|antworten)\b|^(voir|afficher|view|show|see)\s+(les\s+)?\d+\s+(r[eé]ponses?|replies|autres?|more|commentaires?)/i;
+  // Load-more controls for comments and replies, in every language LinkedIn uses here. Labels are tested on one
+  // line: mobile buttons often spread them over two ("Afficher" / "les réponses"), which no rule matched before.
+  var LOAD_MORE_RX = /^(load|show|view|see|display|voir|afficher|charger|mostrar|ver|cargar|exibir|carregar|mostra|carica|visualizza|weitere|mehr|alle|plus de|more|previous|pr[eé]c[eé]dent(e)?s?|autres|other|earlier)\b.{0,40}\b(comments?|commentaires?|replies|reply|r[eé]ponses?|previous|pr[eé]c[eé]dent(e)?s?|suivant(e)?s?|more|plus|comentarios|coment[aá]rios|respuestas|respostas|kommentare|antworten|commenti|risposte|laden|anzeigen)\b|^\d+\s+(more\s+|autres\s+|de plus\s+|weitere\s+|m[aá]s\s+|altre\s+)?(replies|reply|r[eé]ponses?|respuestas?|respostas?|antworten|risposte)\b|^(voir|afficher|view|show|see)\s+(les\s+|all\s+|toutes les\s+)?\d+\s+(r[eé]ponses?|replies|autres?|more|commentaires?|comments?)|^(r[eé]ponses?|replies|commentaires?|comments?)\s+(pr[eé]c[eé]dent(e)?s?|previous|suivant(e)?s?|plus anciens?|older)\b|\b(autres?|others?)\s+(ont|a|have|has)\s+(r[eé]pondu|replied)\b/i;
+  /** A control's label on one line (inner text first, then its accessible name). */
+  function ctlText(e) { return (ownText(e) || label(e) || '').replace(/\s+/g, ' ').trim(); }
+  function isLoadMore(e) { var t = ctlText(e), l = label(e).replace(/\s+/g, ' ').trim(); return t.length < 120 && (LOAD_MORE_RX.test(t) || (!!l && l.length < 120 && LOAD_MORE_RX.test(l))); }
+  /** "8 réponses", "View all 8 replies" → 8 (the thread's total); "3 more replies" is a page, not a total. */
+  // The whole label must be the count (with at most a "view / voir les" before it): a comment's text that
+  // mentions "8 réponses" is not a counter.
+  var REPLY_TOTAL_RX = /^(?:[•·|]\s*)?(?:(?:voir|afficher|view|show|see|display|ver|mostrar|exibir|alle|mostra)\s+)?(?:les\s+|all\s+|toutes les\s+|las\s+|todas las\s+|as\s+|tutte le\s+)?(\d[\d\s.,]*)\s+(r[eé]ponses?|replies|reply|respuestas?|respostas?|antworten|risposte)$/i;
+  function replyTotalOf(s) {
+    s = String(s || '').replace(/\s+/g, ' ').trim();
+    if (s.length > 60 || /\b(more|plus|autres?|others?|previous|pr[eé]c[eé]dent|suivant|next|m[aá]s|weitere|altre|mais)\b/i.test(s)) return null;
+    var m = s.match(REPLY_TOTAL_RX);
+    return m ? parseCount(m[1]) : null;
+  }
+  /** Lines that are only a counter ("12", "12 réactions", "· 3 réponses"): never part of a comment's text. */
+  var COUNTER_LINE_RX = /^(?:[•·|]\s*)*\d[\d\s.,]*\s*[kK]?(?:\s*(?:r[eé]actions?|reactions?|reacciones|reaktionen|reazioni|rea[cç][oõ]es|r[eé]ponses?|replies|reply|respuestas?|antworten|risposte|respostas?|likes?|j.aime|comments?|commentaires?|comentarios?|kommentare?|commenti))?(?:\s*[•·|])*$/i;
+  function cleanCommentText(t) {
+    return lines(t).filter(function (x) { return !COUNTER_LINE_RX.test(x) && !/^[•·|]+$/.test(x) && !/^(modifi[eé]|edited|bearbeitet|editado|modificato)$/i.test(x); }).join('\n').replace(/\n?(…\s*)?(see more|voir plus|ver m[aá]s|mehr anzeigen)$/i, '').trim();
+  }
+  /** Text that is empty or nothing but counters: the reader took the wrong element. */
+  function counterOnly(t) { return !cleanCommentText(t); }
+  function sameCommentId(a, b) {
+    var last = function (x) { var m = String(x || '').match(/(\d{8,22})\D*$/); return m ? m[1] : ''; };
+    return !!a && !!b && (a === b || (!!last(a) && last(a) === last(b)));
+  }
+  function nameMatches(name, want) { var w = tokens(want || ''), n = norm(name || ''); return !!w.length && w.every(function (x) { return n.indexOf(x) >= 0; }); }
+  function commentKey(c) { return c.commentId || norm((c.authorProfileUrl || c.author) + '|' + c.text.slice(0, 200)); }
   var SEE_MORE_RX = /^(…\s*)?(see more|voir plus|plus|more|mehr anzeigen|ver m[aá]s|…more|…plus)$/i;
   function commentAnchors(scope) { return replyButtons(scope).filter(function (r) { return !isChrome(r); }); }
   /** One block per "Reply" control: lowest ancestor holding that control and the author's link above it. */
@@ -736,20 +785,34 @@
     var head = headerRoot ? lines(txt(headerRoot)) : [];
     var badgeEls = qsa(b.block, 'span,div,p,li-icon,[aria-label]').filter(function (e) { return (!e.children.length || e.tagName === 'LI-ICON') && own(e); });
     var isPostAuthor = !!info.authorBadge || badgeEls.some(function (e) { return /^(auteur|author|autor|autore|verfasser)$/i.test(txt(e) || label(e)); }) || head.some(function (x) { return /^[•·]?\s*(auteur|author|autor)$/i.test(x); });
-    var candidates = qsa(b.block, COMMENT_TEXT_SEL).filter(function (e) { return !(headerRoot && (headerRoot.contains(e) || e.contains(headerRoot))) && !sameLinks.some(function (a) { return a.contains(e) || e.contains(a); }) && !(b.reply && e.contains(b.reply)) && own(e) && txt(e).length > 0; });
-    candidates.sort(function (x, y) { return txt(y).length - txt(x).length; });
-    var text = candidates.length ? txt(candidates[0]) : '';
+    // A counter ("12" in a dir="ltr" span inside the reaction button) is never the text: elements inside a
+    // button, or holding the Like / Reply / reaction controls, are set aside, and counter lines are dropped.
+    var nested = commentBlocks(scope).filter(function (x) { return x !== b && b.block.contains(x.block); }).map(function (x) { return x.block; });
+    var inButton = function (e) { var c = e.closest('button,[role=button]'); return !!c && b.block.contains(c); };
+    var holdsAction = function (e) { return controls(e).some(function (x) { var k = actionKind(x); return k === 'like' || k === 'reply' || k === 'reactionCount'; }); };
+    var candidates = qsa(b.block, COMMENT_TEXT_SEL).filter(function (e) { return !(headerRoot && (headerRoot.contains(e) || e.contains(headerRoot))) && !sameLinks.some(function (a) { return a.contains(e) || e.contains(a); }) && !(b.reply && e.contains(b.reply)) && own(e) && !inButton(e) && !holdsAction(e) && !nested.some(function (n) { return n.contains(e); }) && cleanCommentText(txt(e)).length > 0; });
+    candidates.sort(function (x, y) { return cleanCommentText(txt(y)).length - cleanCommentText(txt(x)).length; });
+    var text = candidates.length ? cleanCommentText(txt(candidates[0])) : '';
+    // Mobile cards: name, headline, time, then the text.
+    if (!text) text = textAfterTime(b, scope, info);
     if (!text) {
       // Text = what is left of the block once the header, the action bar and nested replies are set aside.
-      var avoid = sameLinks.concat(headerRoot ? [headerRoot] : []).concat(b.reply ? [b.reply.parentElement] : []).concat(commentBlocks(scope).filter(function (x) { return x !== b && b.block.contains(x.block); }).map(function (x) { return x.block; }));
+      var avoid = sameLinks.concat(headerRoot ? [headerRoot] : []).concat(b.reply ? [b.reply.parentElement] : []).concat(nested).concat(qsa(b.block, 'button,[role=button]'));
       var parts = [];
       var walk = function (n) { arr(n.children).forEach(function (ch) { if (avoid.some(function (a) { return a === ch || a.contains(ch); })) return; if (avoid.some(function (a) { return ch.contains(a); })) { walk(ch); return; } if (vis(ch)) parts.push(txt(ch)); }); };
       walk(b.block);
       var skip = {}; head.forEach(function (x) { skip[x] = 1; });
-      text = lines(parts.join('\n')).filter(function (x) { return !skip[x] && !ACTION_LINE_RX.test(x) && !TIME_RX.test(x) && !BADGE_RX.test(x) && x !== info.name; }).join('\n');
+      text = cleanCommentText(lines(parts.join('\n')).filter(function (x) { return !skip[x] && !ACTION_LINE_RX.test(x) && !TIME_RX.test(x) && !BADGE_RX.test(x) && x !== info.name; }).join('\n'));
     }
-    text = text.replace(/\n?(…\s*)?(see more|voir plus)$/i, '').trim();
-    if (!text) text = textAfterTime(b, scope, info);
+    text = cleanCommentText(text);
+    // The thread's own total ("8 réponses" next to Reply, or on the control that opens the replies).
+    var replyCount = null;
+    qsa(b.block, 'span,div,p,button,a,[role=button]').forEach(function (e) {
+      if (nested.some(function (n) { return n.contains(e); }) || (e.children.length && !/^(BUTTON|A)$/.test(e.tagName) && attr(e, 'role') !== 'button')) return;
+      var n = replyTotalOf(ctlText(e)) || replyTotalOf(label(e));
+      if (n != null && (replyCount == null || n > replyCount)) replyCount = n;
+    });
+    if (b.preTime) head = head.concat(b.preTime.filter(function (x) { return head.indexOf(x) < 0 && !COUNTER_LINE_RX.test(x); }));
     var headline = head.filter(function (x) { var y = x.replace(/^[•·]\s*/, ''); return y !== info.name && !BADGE_RX.test(y) && !TIME_RX.test(y) && y.indexOf(info.name) !== 0 && cleanName(y) !== info.name && (!text || text.indexOf(y) < 0); })[0] || '';
     var timeEl = qsa(b.block, 'time').filter(own)[0];
     var time = timeEl ? (attr(timeEl, 'datetime') || txt(timeEl)) : (lines(txt(headerRoot || b.block)).map(function (x) { return x.replace(/^[•·]\s*/, ''); }).find(function (x) { return TIME_RX.test(x); }) || '');
@@ -776,6 +839,7 @@
       text: text.slice(0, 4000),
       time: String(time || '').replace(/\s*[•·].*$/, '').trim().slice(0, 80) || null,
       reactionCount: reactions,
+      replyCount: replyCount,
     };
   }
   /** Reply depth from nested lists, then indentation; parent = previous comment one level up. */
@@ -796,15 +860,18 @@
    * the text. The text is what follows the time line, without action bar, counters and nested replies.
    */
   function textAfterTime(b, scope, info) {
-    var avoid = (b.reply ? [b.reply.parentElement] : []).concat(commentBlocks(scope).filter(function (x) { return x !== b && b.block.contains(x.block); }).map(function (x) { return x.block; }));
+    var avoid = (b.reply ? [b.reply.parentElement] : []).concat(commentBlocks(scope).filter(function (x) { return x !== b && b.block.contains(x.block); }).map(function (x) { return x.block; })).concat(qsa(b.block, 'button,[role=button]'));
     var parts = [];
-    var walk = function (n) { arr(n.children).forEach(function (ch) { if (avoid.some(function (a) { return a === ch || a.contains(ch); })) return; if (avoid.some(function (a) { return ch.contains(a); }) || ch.children.length) { walk(ch); return; } if (vis(ch)) parts.push(txt(ch)); }); if (!n.children.length && vis(n)) parts.push(txt(n)); };
+    // An element holding only inline children (text with a mention or a hashtag link) is read whole.
+    var inlineOnly = function (ch) { return !qsa(ch, 'div,p,ul,ol,li,section,article,header,footer,button,[role=button],time').length; };
+    var walk = function (n) { arr(n.children).forEach(function (ch) { if (avoid.some(function (a) { return a === ch || a.contains(ch); })) return; if (avoid.some(function (a) { return ch.contains(a); }) || (ch.children.length && !inlineOnly(ch))) { walk(ch); return; } if (vis(ch)) parts.push(txt(ch)); }); };
     walk(b.block);
     var ls = lines(parts.join('\n')).map(function (x) { return x.trim(); }).filter(Boolean);
     var t = -1;
     for (var i = 0; i < ls.length; i++) if (TIME_RX.test(ls[i].replace(/^[•·]\s*/, '')) || /^[•·]?\s*\d+\s*(j|h|min|sem|mois|an|d|w|mo|y)\b/i.test(ls[i])) { t = i; break; }
     if (t < 0) return '';
-    return ls.slice(t + 1).filter(function (x) { return !ACTION_LINE_RX.test(x) && !BADGE_RX.test(x) && !/^\d+$/.test(x) && !/^[•·|]$/.test(x) && x !== info.name && !/^(modifi[eé]|edited)$/i.test(x); }).join('\n');
+    b.preTime = ls.slice(0, t);
+    return cleanCommentText(ls.slice(t + 1).filter(function (x) { return !ACTION_LINE_RX.test(x) && !BADGE_RX.test(x) && x !== info.name; }).join('\n'));
   }
   /** Shape of a block without its text (tags, roles, a few class names, text lengths): to adapt the reader to a new layout. */
   function skeleton(e, depth) {
@@ -824,7 +891,7 @@
     blocks.forEach(function (b, i) {
       var c = extractComment(b, scope);
       c.depth = depth[i];
-      var key = c.commentId || norm((c.authorProfileUrl || c.author) + '|' + c.text.slice(0, 200));
+      var key = commentKey(c);
       if (seen[key]) return;
       seen[key] = 1;
       c.key = key;
@@ -909,31 +976,82 @@
   }
   /** Set by the app (window.__cmgLiStop) when the user or the assistant asks to stop and keep what was read. */
   function stopRequested() { return !!window.__cmgLiStop; }
-  async function expandComments(scope, maxRounds, progress, expected, targetId) {
+  /**
+   * The top-level comment a targeted read is about (by author name or comment id), with the next top-level
+   * comment: its replies and their load-more controls sit between the two, nested or not.
+   */
+  function focusThread(scope, f) {
+    if (!f || (!f.author && !f.id)) return null;
+    var blocks = commentBlocks(scope), depth = threadComments(blocks, scope), hits = [];
+    blocks.forEach(function (b, i) {
+      if (depth[i] !== 0) return;
+      if (f.id ? sameCommentId(commentIdOf(b), f.id) : (b.actor && nameMatches(actorInfo(b.actor, b.outer).name, f.author))) hits.push(i);
+    });
+    if (!hits.length) return null;
+    var i = hits[0], next = null;
+    for (var j = i + 1; j < blocks.length; j++) if (depth[j] === 0) { next = blocks[j]; break; }
+    return { b: blocks[i], next: next, matches: hits.length };
+  }
+  function inThread(e, t) { return (t.b.block.contains(e) || before(t.b.block, e)) && (!t.next || (!t.next.block.contains(e) && before(e, t.next.block))); }
+  /** The top-level comment a control belongs to: the last one that starts before it. */
+  function topBlockOf(scope, e) {
+    var blocks = commentBlocks(scope), depth = threadComments(blocks, scope), top = null;
+    blocks.forEach(function (b, i) { if (depth[i] === 0 && (b.block.contains(e) || before(b.block, e))) top = b; });
+    return top;
+  }
+  /** Where load-more controls of this post can be: the scope, or a little above it while no other post is included. */
+  function loaderRoot(scope) {
+    if (scope === document.body || scope.closest('[role=dialog],[aria-modal=true],dialog[open]')) return scope;
+    var posts = findPosts().posts.filter(function (x) { return !commentBlocks(document).some(function (b) { return b.block.contains(x.el); }); }), r = scope;
+    for (var p = scope.parentElement, d = 0; p && p !== document.body && d < 3; p = p.parentElement, d++) {
+      if (posts.filter(function (x) { return p.contains(x.el) || x.el.contains(p); }).length > 1) break;
+      r = p;
+    }
+    return r;
+  }
+  async function expandComments(scope, maxRounds, progress, expected, targetId, focus) {
     var done = typeof WeakSet !== 'undefined' ? new WeakSet() : { has: function () { return false; }, add: function () {} };
-    var clicks = 0, stable = 0, last = -1, collected = {}, retries = new WeakMap(), extra = 0;
+    var clicks = 0, stable = 0, last = -1, collected = {}, retries = new WeakMap(), extra = 0, declared = {}, focusFound = false, focusDone = false;
+    var lroot = loaderRoot(scope);
     function capture() { invalidate(); readCommentsNow(scope).forEach(function(c){ collected[c.key] = c; }); return Object.keys(collected).length; }
+    // A control saying "8 réponses" gives the thread's total: kept to check the replies read against it.
+    function noteDeclared(e) {
+      var n = replyTotalOf(ctlText(e)) || replyTotalOf(label(e));
+      if (n == null) return;
+      var top = topBlockOf(scope, e);
+      if (!top) return;
+      var k = commentKey(extractComment(top, scope));
+      if (!declared[k] || declared[k] < n) declared[k] = n;
+    }
     for (var round = 0; round < maxRounds; round++) {
       if (stopRequested()) break;  // "Stop and build the report" on the phone or linkedin_job_stop
-      var targets = controls(scope).filter(function (e) {
+      var pool = lroot === scope ? controls(scope) : controls(scope).concat(controls(lroot).filter(function (e) { return !scope.contains(e); }));
+      var targets = pool.filter(function (e) {
         if (isOverflow(e)) return false;
-        if (done.has(e) && (!LOAD_MORE_RX.test((ownText(e) || label(e)).trim()) || (SEE_MORE_RX.test((ownText(e) || label(e)).trim()) && inCommentBlock(e, scope)) || (retries.get(e) || 0) >= 4)) return false;
-        var s = (ownText(e) || label(e)).trim();
-        return LOAD_MORE_RX.test(s) || (SEE_MORE_RX.test(s) && inCommentBlock(e, scope));
+        // Never a link to another page: the read would be lost with the page.
+        var ln = e.closest && e.closest('a[href]');
+        if (ln && !/^(#|javascript:)/i.test(attr(ln, 'href') || '') && ln.href && ln.href.split('#')[0] !== location.href.split('#')[0]) return false;
+        var s = ctlText(e), more = isLoadMore(e);
+        if (done.has(e) && (!more || (SEE_MORE_RX.test(s) && inCommentBlock(e, scope)) || (retries.get(e) || 0) >= 4)) return false;
+        return more || (SEE_MORE_RX.test(s) && inCommentBlock(e, scope));
       });
       var nBefore = capture();
       if (targetId && markReplyTarget(scope, targetId)) break;
       // "See more" only unfolds a text: all of them at once. A "load more / replies" control loads from
       // LinkedIn: one per round, then wait for it (several at once get lost on big posts).
-      var loaders = targets.filter(function (e) { var t = (ownText(e) || label(e)).trim(); return LOAD_MORE_RX.test(t) && !(SEE_MORE_RX.test(t) && inCommentBlock(e, scope)); });
+      var loaders = targets.filter(function (e) { return isLoadMore(e) && !(SEE_MORE_RX.test(ctlText(e)) && inCommentBlock(e, scope)); });
       targets.filter(function (e) { return loaders.indexOf(e) < 0; }).forEach(function (e) { done.add(e); safeClick(clickable(e), 'expand_comments'); });
+      // Targeted read: once the comment is on the page, only its own thread is expanded.
+      var ft = focus ? focusThread(scope, focus) : null;
+      if (ft) { focusFound = true; loaders = loaders.filter(function (e) { return inThread(e, ft); }); }
       var clicked = null;
-      if (loaders.length) { var e = loaders[0]; clicked = e; done.add(e); retries.set(e,(retries.get(e)||0)+1); if (safeClick(clickable(e), 'expand_comments')) clicks++; }
+      if (loaders.length) { var e = loaders[0]; clicked = e; noteDeclared(e); done.add(e); retries.set(e,(retries.get(e)||0)+1); if (safeClick(clickable(e), 'expand_comments')) clicks++; }
       targets = loaders;
+      if (ft && !loaders.length) { focusDone = true; break; }
       if (!targets.length && expected != null && nBefore >= expected) break;
       if (!targets.length) {
         scrollers(scope).forEach(function (s) { s.scrollTop = s.scrollHeight; });
-        if (scope === document.body || !scope.closest('[role=dialog],[aria-modal=true],dialog[open]')) window.scrollBy(0, Math.round((window.innerHeight || 800) * 0.8));
+        if (scope === document.body || !scope.closest('[role=dialog],[aria-modal=true],dialog[open]')) try { window.scrollBy(0, Math.round((window.innerHeight || 800) * 0.8)); } catch (x) { /* no layout */ }
       }
       await waitFor(function () { invalidate(); return readCommentsNow(scope).some(function(c){return !collected[c.key];}); }, targets.length ? 5000 : 3000, 500);
       var n = capture();
@@ -948,10 +1066,9 @@
         var root2 = scope.closest('[role=dialog],[aria-modal=true],dialog[open]') || document.body;
         var ex = controls(root2).filter(function (e) {
           if (!vis(e) || isOverflow(e) || done.has(e)) return false;
-          // Never a link to another page: the read would be lost with the page.
           var ln = e.closest && e.closest('a[href]');
           if (ln && !/^(#|javascript:)/i.test(attr(ln, 'href') || '')) return false;
-          var t = (ownText(e) || label(e) || '').trim();
+          var t = ctlText(e);
           return /^\d[\d\s.,]*\s+(commentaires?|comments?|comentarios?|kommentare?)$/i.test(t) || (/^(voir plus|see more|show more|afficher plus|mostrar m[aá]s|mehr anzeigen)$/i.test(t) && !inCommentBlock(e, scope) && !(e.closest && e.closest('[class*="update-components-text"],[class*="feed-shared-inline-show-more"]')));
         })[0];
         if (ex) { extra++; done.add(ex); if (safeClick(clickable(ex), 'expand_comments')) { clicks++; stable = 0; last = n; await waitFor(function () { invalidate(); return readCommentsNow(scope).some(function (c) { return !collected[c.key]; }); }, 5000, 500); capture(); continue; } }
@@ -960,7 +1077,7 @@
       last = n;
     }
     capture();
-    return { clicks: clicks, comments: Object.keys(collected).map(function(k){return collected[k];}) };
+    return { clicks: clicks, comments: Object.keys(collected).map(function(k){return collected[k];}), declared: declared, focusFound: focusFound, focusDone: focusDone };
   }
 
   /** Comments rendered next to the post card instead of inside it: widen while no other post is included. */
@@ -1001,6 +1118,12 @@
     var scope = s.scope;
     var isDialog = scope.matches('[role=dialog],[aria-modal=true],dialog[open]');
     var post = extractPost({ el: isDialog ? (findPosts(scope).posts[0] || { el: scope }).el : scope, vias: {} });
+    // The author is read from the target post's own container; when the caller knows who wrote it, a different
+    // name means the wrong post (or a "X commented on this" line) was taken: nothing is read under that name.
+    var wantAuthor = o.expectedAuthor || o.author || '';
+    post.authorCheck = { expected: wantAuthor || null, found: post.author || null, match: wantAuthor ? nameMatches(post.author, wantAuthor) : null, contextActor: post.contextActor || null };
+    if (wantAuthor && !post.authorCheck.match) return { status: 'author_mismatch', post: post, comments: [], complete: false, partial: true, note: 'The post found here is by ' + (post.author || 'an unknown author') + ', not ' + wantAuthor + ': no comment was read. Open the right post (or give its exact link) and try again.', candidates: findPosts().posts.slice(0, 5).map(function (p) { var e = extractPost(p); return { author: e.author, contextActor: e.contextActor || null, text: e.text.slice(0, 140), postUrl: e.postUrl }; }), diagnostics: { page: pageState() } };
+    var focus = o.threadCommentId || o.threadAuthor ? { id: o.threadCommentId || '', author: o.threadAuthor || '' } : null;
     var opened = 'already_open';
     scope = widenForComments(scope);
     if (!commentBlocks(scope).length) {
@@ -1024,12 +1147,15 @@
     var first = currentCommentSort(scope) || 'relevant';
     // The note "select Most recent" means the list is not in "Most recent", whatever a control shows.
     if (first === 'recent' && noticeRecentLink(scope)) first = 'relevant';
-    var exp = await expandComments(scope, rounds, progress, post.commentCount, o.targetCommentId);
+    var exp = await expandComments(scope, rounds, progress, post.commentCount, o.targetCommentId, focus);
     if (o.targetCommentId && markReplyTarget(scope, o.targetCommentId)) return {status:'ok', targetFound:true};
     var all = {}; exp.comments.forEach(function (c) { all[c.key] = c; });
+    var declared = {}; var addDeclared = function (d) { Object.keys(d || {}).forEach(function (k) { if (!declared[k] || declared[k] < d[k]) declared[k] = d[k]; }); };
+    addDeclared(exp.declared);
     var passes = [{ sort: first, read: exp.comments.length, added: exp.comments.length }];
     var sorted = first;
-    if ((o.targetCommentId || !(post.commentCount != null && Object.keys(all).length >= post.commentCount)) && !stopRequested()) {
+    // A targeted thread read completely in the first sort needs no second pass.
+    if ((o.targetCommentId || !(post.commentCount != null && Object.keys(all).length >= post.commentCount)) && !(focus && exp.focusDone) && !stopRequested()) {
       var sw;
       if (first === 'recent') sw = await sortComments(scope, false);
       else {
@@ -1038,8 +1164,9 @@
         if (!/^recent$/.test(sw)) { var ns = await sortFromNotice(scope); if (ns) sw = ns; }
       }
       if (sw === 'recent' || sw === 'relevant' || sw === 'recent_from_notice') {
-        var exp2 = await expandComments(scope, rounds, progress, post.commentCount, o.targetCommentId);
+        var exp2 = await expandComments(scope, rounds, progress, post.commentCount, o.targetCommentId, focus);
         if (o.targetCommentId && markReplyTarget(scope, o.targetCommentId)) return {status:'ok', targetFound:true};
+        addDeclared(exp2.declared);
         var added = 0;
         exp2.comments.forEach(function (c) { if (!all[c.key]) { all[c.key] = c; added++; } });
         exp.clicks = (exp.clicks || 0) + (exp2.clicks || 0);
@@ -1047,34 +1174,75 @@
         sorted = 'both';
       } else passes.push({ sort: first === 'recent' ? 'relevant' : 'recent', skipped: sw || 'no_switch' });
     }
-    var comments = Object.keys(all).map(function (k) { return all[k]; }).slice(0, limit);
+    var every = Object.keys(all).map(function (k) { return all[k]; });
+    // Each thread is checked against its own total ("8 réponses"), not only the post's counter.
+    every.forEach(function (c) {
+      if (c.isReply) return;
+      var d = Math.max(c.replyCount || 0, declared[c.key] || 0);
+      c.replyCount = d || c.replyCount || null;
+      c.repliesRead = every.filter(function (x) { return x.isReply && x.parentKey === c.key; }).length;
+    });
     var expected = post.commentCount;
     post.commentSort = sorted;
     post.commentPasses = passes;
-    var complete = expected != null ? comments.length >= expected : null;
+    var thread = null;
+    if (focus) {
+      var tops = every.filter(function (c) { return !c.isReply && (focus.id ? sameCommentId(c.commentId, focus.id) : nameMatches(c.author, focus.author)); });
+      if (tops.length) {
+        var top = tops[0], reps = every.filter(function (x) { return x.isReply && x.parentKey === top.key; });
+        var tClean = [top].concat(reps).every(function (x) { return x.text && !counterOnly(x.text); });
+        thread = { comment: top, replies: reps, declaredReplies: top.replyCount, repliesRead: reps.length, otherMatches: tops.length - 1,
+          complete: top.replyCount != null ? reps.length >= top.replyCount && tClean : null,
+          note: top.replyCount == null ? 'LinkedIn shows no reply count for this comment: ' + reps.length + ' replies read, completeness cannot be checked.' : (reps.length >= top.replyCount ? (tClean ? 'All ' + top.replyCount + ' replies shown by LinkedIn were read.' : 'Every reply was found but some texts could not be read.') : 'LinkedIn shows ' + top.replyCount + ' replies but only ' + reps.length + ' could be loaded.') };
+      }
+    }
+    var comments = (thread ? [thread.comment].concat(thread.replies) : every).slice(0, limit);
+    // Never "complete" when a count or a text does not add up.
+    var badTexts = comments.filter(function (c) { return !c.text || counterOnly(c.text); });
+    var openThreads = comments.filter(function (c) { return !c.isReply && c.replyCount != null && c.repliesRead < c.replyCount; });
+    var checks = {
+      countMatches: thread ? (thread.declaredReplies == null ? null : thread.repliesRead >= thread.declaredReplies) : (expected != null ? comments.length >= expected : null),
+      textsClean: badTexts.length === 0,
+      threadsComplete: openThreads.length === 0,
+      authorVerified: post.authorCheck.match !== false && !!post.author,
+    };
+    var complete = checks.countMatches === true && checks.textsClean && checks.threadsComplete && checks.authorVerified;
+    var reasons = [];
+    if (checks.countMatches === null) reasons.push(thread ? 'no_reply_count_shown' : 'no_comment_counter');
+    else if (!checks.countMatches) reasons.push(thread ? 'replies_missing' : 'comments_missing');
+    if (!checks.textsClean) reasons.push('texts_missing_or_counters');
+    if (!checks.threadsComplete) reasons.push('threads_with_missing_replies');
+    if (!checks.authorVerified) reasons.push('author_not_verified');
     var res = {
-      status: comments.length ? 'ok' : (expected === 0 ? 'no_comments' : (opened === 'no_comment_control' ? 'comment_control_missing' : 'extraction_failed')),
+      status: focus && !thread ? 'thread_not_found' : (comments.length ? 'ok' : (expected === 0 ? 'no_comments' : (opened === 'no_comment_control' ? 'comment_control_missing' : 'extraction_failed'))),
       post: post,
       postUrl: post.postUrl || (/\/(feed\/update|posts)\//.test(location.pathname) ? location.href.split('?')[0] : null),
       scope: s.how,
       opened: opened,
-      comments: comments,
-      retrieved: comments.length,
+      comments: focus && !thread ? [] : comments,
+      retrieved: focus && !thread ? 0 : comments.length,
+      readOnPage: every.length,
       topLevel: comments.filter(function (c) { return !c.isReply; }).length,
       replies: comments.filter(function (c) { return c.isReply; }).length,
       displayedCount: expected,
-      complete: complete,
-      partial: complete !== true,
+      complete: focus && !thread ? false : complete,
+      partial: !complete,
+      checks: checks,
+      incompleteReasons: complete ? undefined : reasons,
+      incompleteThreads: openThreads.length ? openThreads.slice(0, 20).map(function (c) { return { commentId: c.commentId, author: c.author, declared: c.replyCount, read: c.repliesRead }; }) : undefined,
+      badTexts: badTexts.length ? badTexts.slice(0, 20).map(function (c) { return { commentId: c.commentId, author: c.author, text: c.text.slice(0, 60) }; }) : undefined,
+      thread: thread || undefined,
+      threadCandidates: focus && !thread ? every.filter(function (c) { return !c.isReply; }).slice(0, 40).map(function (c) { return { author: c.author, commentId: c.commentId, replyCount: c.replyCount }; }) : undefined,
       expandClicks: exp.clicks,
-      note: expected != null && comments.length < expected ? 'LinkedIn shows ' + expected + ' comments but only ' + comments.length + ' could be loaded (hidden, deleted or still collapsed).' : (expected == null ? 'LinkedIn shows no comment counter here: completeness cannot be checked.' : 'All comments shown by LinkedIn were read.'),
+      note: thread ? thread.note : (focus ? 'No top-level comment by ' + (focus.author || focus.id) + ' was found among the ' + every.filter(function (c) { return !c.isReply; }).length + ' read.' : (expected != null && comments.length < expected ? 'LinkedIn shows ' + expected + ' comments but only ' + comments.length + ' could be loaded (hidden, deleted or still collapsed).' : (expected == null ? 'LinkedIn shows no comment counter here: completeness cannot be checked.' : (complete ? 'All comments shown by LinkedIn were read.' : 'Every counted comment was found, but ' + reasons.join(', ') + '.')))),
     };
     // Comments still missing: list the reply / load-more controls left on the page (labels only) so the next
     // fix targets what LinkedIn really shows.
-    if (expected != null && comments.length < expected) res.unclickedControls = controls(scope.closest('[role=dialog],[aria-modal=true],dialog[open]') || document.body).filter(function (e) { var t = (ownText(e) || label(e) || '').trim(); return t.length < 60 && /r[eé]ponse|repl|respuesta|antwort|commentaire|comment|more|plus|previous|pr[eé]c[eé]dent/i.test(t) && !/^(r[eé]pondre|reply|responder|antworten|commenter|comment)$/i.test(t) && !isOverflow(e); }).slice(0, 12).map(function (e) { return (ownText(e) || label(e)).trim().slice(0, 60); });
+    if (!complete) res.unclickedControls = controls(scope.closest('[role=dialog],[aria-modal=true],dialog[open]') || document.body).filter(function (e) { var t = (ownText(e) || label(e) || '').trim(); return t.length < 60 && /r[eé]ponse|repl|respuesta|antwort|commentaire|comment|more|plus|previous|pr[eé]c[eé]dent/i.test(t) && !/^(r[eé]pondre|reply|responder|antworten|commenter|comment)$/i.test(t) && !isOverflow(e); }).slice(0, 12).map(function (e) { return (ownText(e) || label(e)).trim().slice(0, 60); });
     if (res.status !== 'ok' || o.diagnose) res.diagnostics = { page: pageState(), dom: domShape({ commentBlocks: commentBlocks(scope).length, replyControls: replyButtons(scope).length, documentCommentBlocks: commentBlocks(document).length, postsOnPage: findPosts().posts.length, replySamples: replyButtons(document).slice(0, 3).map(function (r) { var path = []; for (var q = r; q && q !== document.body && path.length < 14; q = q.parentElement) path.push(q.tagName.toLowerCase() + (attr(q, 'role') ? '[' + attr(q, 'role') + ']' : '') + (q === scope ? '*' : '')); return { label: (label(r) || ownText(r)).slice(0, 40), inScope: scope.contains(r), path: path.join('<') }; }) }) };
     else res.diagnostics = { clicks: clickLog.slice(-20) };
     // Comments read without text: keep the shape (no text, no names) of the first block to fix the layout.
-    var emptyTexts = comments.filter(function (c) { return !c.text; }).length;
+    var emptyTexts = badTexts.length;
     if (emptyTexts) { var fb = commentBlocks(scope)[0]; res.diagnostics.emptyTexts = emptyTexts; res.diagnostics.commentLayout = fb ? skeleton(fb.outer).slice(0, 3000) : null; }
     return res;
   }
@@ -1775,6 +1943,6 @@
     readPostFull: pub(readPostFull),
     findProfile: pub(findProfile),
     fit: fit,
-    _test: { reactionProbes: reactionProbes, apiPeople: apiPeople, apiReadReactions: apiReadReactions, installTap: installTap, actionKind: actionKind, isOverflow: isOverflow, refusal: refusal, safeClick: safeClick, classifyReaction: classifyReaction, parseCount: parseCount, reactionTotal: reactionTotal, cleanName: cleanName, urnFromString: urnFromString, clickLog: clickLog, matchScore: matchScore, samePost: samePost, mergePosts: mergePosts, cleanPostText: cleanPostText, postKey: postKey },
+    _test: { isLoadMore: isLoadMore, replyTotalOf: replyTotalOf, cleanCommentText: cleanCommentText, sameCommentId: sameCommentId, reactionProbes: reactionProbes, apiPeople: apiPeople, apiReadReactions: apiReadReactions, installTap: installTap, actionKind: actionKind, isOverflow: isOverflow, refusal: refusal, safeClick: safeClick, classifyReaction: classifyReaction, parseCount: parseCount, reactionTotal: reactionTotal, cleanName: cleanName, urnFromString: urnFromString, clickLog: clickLog, matchScore: matchScore, samePost: samePost, mergePosts: mergePosts, cleanPostText: cleanPostText, postKey: postKey },
   };
 })();

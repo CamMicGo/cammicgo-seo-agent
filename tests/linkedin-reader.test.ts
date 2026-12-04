@@ -622,3 +622,98 @@ test('fixture: mobile note "select Most recent" under the list is used to switch
   assert.equal(r.comments.length,8);
   noForbiddenClicks(w);
 });
+
+// ------------------------------------------------------------------ real case: post 7534187042025480192 (Arthur Mensch, Thierry Fautier's thread)
+const MENSCH='https://www.linkedin.com/feed/update/urn:li:activity:7534187042025480192/';
+test('fixture (real case): the "Alfonso Villegas a commenté ce post" line is not the author; texts are not reaction counters; every page of comments and replies is opened', async ()=>{
+  const {w,li}=page('post-thread-fr.html',MENSCH);
+  const r=await li.readComments({postUrl:MENSCH});
+  assert.equal(r.status,'ok',JSON.stringify(r.diagnostics));
+  assert.equal(r.post.author,'Arthur Mensch','author read from the post container, not from the context line');
+  assert.equal(r.post.authorProfileUrl,'https://www.linkedin.com/in/arthur-mensch/');
+  assert.equal(r.post.contextActor,'Alfonso Villegas','the person of the context line is kept apart');
+  assert.equal(r.displayedCount,14);
+  assert.equal(r.retrieved,14,JSON.stringify(r.comments.map((c:Li)=>c.author)));
+  for(const c of r.comments){
+    assert.doesNotMatch(c.text,/^[\d\s.,]*$/,`${c.author}: text is a counter (${c.text})`);
+    assert.match(c.text,/fixture/,`${c.author}: real text read`);
+  }
+  const th=r.comments.find((c:Li)=>c.author==='Thierry Fautier');
+  assert.equal(th.reactionCount,12,'the counter goes to reactionCount');
+  assert.equal(th.replyCount,8);
+  assert.equal(th.repliesRead,8);
+  assert.equal(th.text,'Commentaire de Thierry Fautier (fixture) : plusieurs phrases sur le modèle annoncé.');
+  assert.equal(th.authorHeadline,'Media technology consultant');
+  const replies=r.comments.filter((c:Li)=>c.isReply);
+  assert.equal(replies.length,8);
+  assert.ok(replies.every((c:Li)=>c.parentAuthor==='Thierry Fautier'&&c.parentId===th.commentId),'every reply, nested one included, under Thierry Fautier');
+  assert.equal(replies.find((c:Li)=>c.author==='Arthur Mensch').isPostAuthor,true);
+  assert.equal(r.complete,true);
+  assert.deepEqual(plain(r.checks),{countMatches:true,textsClean:true,threadsComplete:true,authorVerified:true});
+  assert.ok(r.expandClicks>=6,'two-line load-more controls are clicked (was 0)');
+  noForbiddenClicks(w);
+});
+
+test('fixture (real case): targeted read of Thierry Fautier\'s comment returns it with its 8 replies, expanding only that thread', async ()=>{
+  const {w,li}=page('post-thread-fr.html',MENSCH);
+  const r=await li.readComments({postUrl:MENSCH,threadAuthor:'thierry fautier',expectedAuthor:'Arthur Mensch'});
+  assert.equal(r.status,'ok');
+  assert.equal(r.thread.comment.author,'Thierry Fautier');
+  assert.equal(r.thread.declaredReplies,8);
+  assert.equal(r.thread.repliesRead,8);
+  assert.equal(r.thread.complete,true);
+  assert.deepEqual(plain(r.comments.map((c:Li)=>c.author)),['Thierry Fautier','Réponse Un','Réponse Deux','Réponse Trois','Arthur Mensch','Réponse Cinq','Réponse Huit','Réponse Six','Réponse Sept']);
+  assert.equal(r.complete,true);
+  assert.ok(w.document.getElementById('more-comments'),'the other comments were not loaded for a targeted read');
+  // By comment id (its final number is enough).
+  const {li:li2}=page('post-thread-fr.html',MENSCH);
+  const byId=await li2.readComments({postUrl:MENSCH,threadCommentId:'753420000000001001'});
+  assert.equal(byId.thread.comment.author,'Thierry Fautier');
+  assert.equal(byId.thread.repliesRead,8);
+  noForbiddenClicks(w);
+});
+
+test('fixture (real case): wrong expected author or unknown thread author is reported, never read under another name', async ()=>{
+  const {li}=page('post-thread-fr.html',MENSCH);
+  const r=await li.readComments({postUrl:MENSCH,expectedAuthor:'Alfonso Villegas'});
+  assert.equal(r.status,'author_mismatch');
+  assert.equal(r.comments.length,0);
+  assert.equal(r.post.author,'Arthur Mensch');
+  const {li:li2}=page('post-thread-fr.html',MENSCH);
+  const t=await li2.readComments({postUrl:MENSCH,threadAuthor:'Personne Inconnue'});
+  assert.equal(t.status,'thread_not_found');
+  assert.equal(t.complete,false);
+  assert.ok(t.threadCandidates.some((c:Li)=>c.author==='Thierry Fautier'));
+});
+
+test('fixture (real case): a thread with replies LinkedIn did not load is never complete', async ()=>{
+  const html=fixture('post-thread-fr.html').replace("function more3(b){add('th-replies',[6,7]);b.remove();}","function more3(b){b.remove();}");
+  const {li}=page('',MENSCH,{html});
+  const r=await li.readComments({postUrl:MENSCH});
+  const th=r.comments.find((c:Li)=>c.author==='Thierry Fautier');
+  assert.equal(th.repliesRead,6);
+  assert.equal(r.complete,false);
+  assert.equal(r.checks.threadsComplete,false);
+  assert.deepEqual(plain(r.incompleteThreads.map((x:Li)=>[x.author,x.declared,x.read])),[['Thierry Fautier',8,6]]);
+  assert.ok(r.incompleteReasons.includes('threads_with_missing_replies'));
+  const t=await (page('',MENSCH,{html}).li).readComments({postUrl:MENSCH,threadAuthor:'Thierry Fautier'});
+  assert.equal(t.thread.complete,false);
+  assert.match(t.thread.note,/8 replies but only 6/);
+});
+
+test('unit: load-more labels in several languages, on one or two lines; reply totals; counter lines', ()=>{
+  const {w,li}=page('search-no-results.html','https://www.linkedin.com/feed/');
+  const make=(html:string)=>{const d=w.document.createElement('div');d.innerHTML=html;w.document.body.appendChild(d);return d.firstElementChild;};
+  for(const html of ['<button><span>Afficher</span><div>les réponses</div></button>','<button><span>Charger</span><div>plus de commentaires</div></button>','<button>Voir les réponses précédentes</button>','<button>Réponses précédentes</button>','<button>8 réponses</button>','<button>Voir les 8 réponses</button>','<button>Load more comments</button>','<button>View 3 more replies</button>','<button>See previous replies</button>','<button>Cargar más comentarios</button>','<button>Ver más respuestas</button>','<button>Weitere Kommentare laden</button>','<button>Mehr Antworten anzeigen</button>','<button>Carica altri commenti</button>','<button>Mostra altre risposte</button>','<button>Carregar mais comentários</button>','<button>Ver mais respostas</button>','<button aria-label="Charger plus de réponses"><svg></svg></button>','<button>Jean Dupont et 7 autres ont répondu</button>'])
+    assert.equal(li._test.isLoadMore(make(html)),true,html);
+  for(const html of ['<button>Répondre</button>','<button>J’aime</button>','<button>14 commentaires</button>','<button>12 réactions</button>'])
+    assert.equal(li._test.isLoadMore(make(html)),false,html);
+  assert.equal(li._test.replyTotalOf('8 réponses'),8);
+  assert.equal(li._test.replyTotalOf('Voir les 8 réponses'),8);
+  assert.equal(li._test.replyTotalOf('View all 12 replies'),12);
+  assert.equal(li._test.replyTotalOf('3 more replies'),null,'a page, not the total');
+  assert.equal(li._test.replyTotalOf('Réponse 8, réponse à la réponse 5'),null,'a comment text is not a counter');
+  assert.equal(li._test.cleanCommentText('Super post !\n12\n· 3 réponses\n4 réactions'),'Super post !');
+  assert.equal(li._test.cleanCommentText('12'),'');
+  assert.equal(li._test.sameCommentId('urn:li:comment:(activity:7534187042025480192,7534200000000001001)','7534200000000001001'),true);
+});

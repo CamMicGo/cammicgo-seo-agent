@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="fr">
+<!--
+  FIXTURE built from the shape of a real case (post urn:li:activity:7534187042025480192, December 2026):
+  mobile layout in French, a "X a commenté ce post" header above the real author, comment cards whose only
+  dir="ltr" element is the reaction counter, and reply / load-more controls whose label spans two lines.
+  Names are the real ones of the case so the test reads like the report; every text is a placeholder.
+-->
+<body>
+<header class="global-nav"><a href="https://www.linkedin.com/in/me-myself/">Moi</a></header>
+<main>
+<div componentkey="urn:li:activity:7534187042025480192" data-view-name="feed-full-update">
+ <div class="update-components-header"><a href="https://www.linkedin.com/in/alfonso-villegas/"><img src="https://media.licdn.com/dms/image/v2/alfonso/profile-displayphoto/0.jpg" alt=""></a><span><a href="https://www.linkedin.com/in/alfonso-villegas/">Alfonso Villegas</a> a commenté ce post</span></div>
+ <div class="update-components-actor">
+  <a href="https://www.linkedin.com/in/arthur-mensch/"><img src="https://media.licdn.com/dms/image/v2/arthur/profile-displayphoto/0.jpg" alt="Voir le profil de Arthur Mensch"></a>
+  <a href="https://www.linkedin.com/in/arthur-mensch/"><span>Arthur Mensch</span></a> <span>3e et +</span>
+  <div>Co-founder and CEO</div><div>3 j</div>
+ </div>
+ <div class="update-components-text"><span dir="ltr">Texte du post (fixture) : annonce d’un nouveau modèle, avec plusieurs paragraphes de présentation.</span></div>
+ <div><button aria-label="152 réactions">152</button><button aria-label="14 commentaires">14 commentaires</button></div>
+ <div><button aria-label="Réagir avec J’aime" aria-pressed="false" onclick="window.__likeClicked=true">J’aime</button><button aria-label="Commenter">Commenter</button><button>Republier</button><button>Envoyer</button></div>
+ <section class="comments" id="comments"></section>
+</div>
+</main>
+<script>
+var URN='urn:li:activity:7534187042025480192';
+function card(n,slug,name,head,text,o){o=o||{};
+ return '<article class="cm" data-id="urn:li:comment:(activity:7534187042025480192,75342000000000'+(1000+n)+')">'
+  +'<a href="https://www.linkedin.com/in/'+slug+'/"><img src="https://media.licdn.com/dms/image/v2/'+slug+'/profile-displayphoto/0.jpg" alt=""></a>'
+  +'<div class="cm-head"><a href="https://www.linkedin.com/in/'+slug+'/"><span>'+name+'</span></a> <span>'+(o.badge?'Auteur':'3e et +')+'</span></div>'
+  +'<div>'+head+'</div><div>'+(o.time||'2 j')+'</div>'
+  +'<div class="cm-body"><span>'+text+'</span></div>'
+  +'<div class="cm-actions"><button aria-label="Réagir avec J’aime" onclick="window.__likeClicked=true">J’aime</button>'
+  +(o.r?'<button aria-label="'+o.r+' réactions"><span dir="ltr">'+o.r+'</span></button>':'')
+  +'<span>|</span><button>Répondre</button>'+(o.rc?'<span>'+o.rc+' réponses</span>':'')+'</div>'
+  +(o.after||'')+'</article>';}
+function li(html){return '<li>'+html+'</li>';}
+function reply(n,slug,name,text,o){return li(card(n,slug,name,'Titre de '+name,text,o));}
+var R={
+ 1:reply(11,'reply-one','Réponse Un','Réponse 1 au commentaire de Thierry (fixture).',{r:2}),
+ 2:reply(12,'reply-two','Réponse Deux','Réponse 2 (fixture).'),
+ 3:reply(13,'reply-three','Réponse Trois','Réponse 3, avec 4 réactions (fixture).',{r:4}),
+ 4:reply(14,'arthur-mensch','Arthur Mensch','Réponse 4, de l’auteur du post (fixture).',{badge:1,r:9}),
+ 5:reply(15,'reply-five','Réponse Cinq','Réponse 5, qui a elle-même une réponse (fixture).',{after:'<ul class="replies" id="nested5"></ul><button id="nested5-btn" onclick="nested(this)">1 réponse</button>'}),
+ 6:reply(16,'reply-six','Réponse Six','Réponse 6 (fixture).',{r:1}),
+ 7:reply(17,'reply-seven','Réponse Sept','Réponse 7 (fixture).'),
+ 8:reply(18,'reply-eight','Réponse Huit','Réponse 8, réponse à la réponse 5 (fixture).',{r:3}),
+};
+function add(id,keys){var ul=document.getElementById(id);keys.forEach(function(k){ul.insertAdjacentHTML('beforeend',R[k]);});}
+// Collapsed thread: a two-line control ("Afficher" / "les réponses"), then two more pages and a nested reply.
+function openReplies(b){add('th-replies',[1,2]);b.outerHTML='<button id="th-more" onclick="more2(this)"><span>Charger</span><div>plus de réponses</div></button>';}
+function more2(b){add('th-replies',[3,4,5]);b.outerHTML='<button id="th-more2" onclick="more3(this)"><div>Voir</div><div>les réponses suivantes</div></button>';}
+function more3(b){add('th-replies',[6,7]);b.remove();}
+function nested(b){add('nested5',[8]);b.remove();}
+var C=document.getElementById('comments');
+C.innerHTML=card(1,'thierry-fautier','Thierry Fautier','Media technology consultant','Commentaire de Thierry Fautier (fixture) : plusieurs phrases sur le modèle annoncé.',{r:12,rc:8,after:'<ul class="replies" id="th-replies"></ul><button id="th-open" onclick="openReplies(this)"><span>Afficher</span><div>les réponses</div></button>'})
+ +card(2,'camille-roux','Camille Roux','Data scientist','Deuxième commentaire (fixture).',{r:3})
+ +'<button id="more-comments" onclick="moreComments(this)"><span>Charger</span><div>plus de commentaires</div></button>';
+function moreComments(b){b.insertAdjacentHTML('beforebegin',card(3,'other-three','Autre Trois','Ingénieur','Troisième commentaire (fixture).')+card(4,'other-four','Autre Quatre','Chercheuse','Quatrième commentaire (fixture).',{r:5})+card(5,'other-five','Autre Cinq','Étudiant','Cinquième commentaire (fixture).'));
+ b.outerHTML='<button id="prev-comments" onclick="prevComments(this)"><span>Afficher</span><div>les commentaires précédents</div></button>';}
+function prevComments(b){b.insertAdjacentHTML('beforebegin',card(6,'other-six','Autre Six','Product manager','Sixième commentaire (fixture).',{r:1}));b.remove();}
+</script>
+</body>
+</html>

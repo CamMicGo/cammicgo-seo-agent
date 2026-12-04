@@ -567,7 +567,9 @@ export function assistantView(data:unknown,maxChars=60000,maxPeople=300):unknown
  const root=data as Obj;
  if(!str(root.reportUrl)||JSON.stringify(root).length<=maxChars)return data;
  const rx=root.reactions&&typeof root.reactions==='object'?root.reactions as Obj:null;
- const cx=root.comments&&typeof root.comments==='object'&&!Array.isArray(root.comments)?root.comments as Obj:null;
+ // A comment read keeps its list at the top (root.comments is the array); a full extraction nests it. Only the
+ // nested shape was handled, so a big comment read came back as "comments: null".
+ const cx=Array.isArray(root.comments)?root:root.comments&&typeof root.comments==='object'?root.comments as Obj:null;
  const post=(root.post&&typeof root.post==='object'?root.post:cx&&cx.post) as Obj|undefined;
  const people=rx&&Array.isArray(rx.people)?rx.people as Obj[]:[];
  const comments=cx&&Array.isArray(cx.comments)?cx.comments as Obj[]:[];
@@ -578,8 +580,10 @@ export function assistantView(data:unknown,maxChars=60000,maxPeople=300):unknown
   reportUrl:root.reportUrl,status:root.status,postUrl:root.postUrl,uiLang:root.uiLang,consistency:root.consistency,
   // Why a read ended (fast read reason, app finish, time limit): needed to tell a LinkedIn limit from a bug.
   timedOut:root.timedOut,finishedByApp:root.finishedByApp,stoppedByUser:root.stoppedByUser,
-  post:post?pick(post,['author','authorProfileUrl','authorHeadline','time','text','reactionCount','commentCount','repostCount','imageCount','commentSort','commentPasses']):null,
-  comments:cx?{...pick(cx,['status','complete','partial','displayedCount','retrieved','topLevel','replies','note','unclickedControls','expandClicks']),comments:comments.map(c=>({...pick(c,['commentId','parentId','author','authorProfileUrl','authorHeadline','time','isReply','isPostAuthor','parentAuthor','reactionCount']),text:str(c.text).slice(0,800)}))}:null,
+  post:post?pick(post,['author','authorProfileUrl','authorHeadline','contextActor','authorCheck','time','text','reactionCount','commentCount','repostCount','imageCount','commentSort','commentPasses']):null,
+  comments:cx?{...pick(cx,['status','complete','partial','checks','incompleteReasons','incompleteThreads','badTexts','displayedCount','retrieved','readOnPage','topLevel','replies','note','unclickedControls','expandClicks']),
+   thread:cx.thread&&typeof cx.thread==='object'?pick(cx.thread as Obj,['declaredReplies','repliesRead','complete','note','otherMatches']):undefined,
+   comments:comments.map(c=>({...pick(c,['commentId','parentId','author','authorProfileUrl','authorHeadline','time','isReply','isPostAuthor','parentAuthor','reactionCount','replyCount','repliesRead']),text:str(c.text).slice(0,800)}))}:null,
   // Layout shape (no names, no texts) when the reader missed something: needed to adapt it to a new LinkedIn layout.
   layout:layoutDiag(cx,rx),
   reactions:rx?{...pick(rx,['status','complete','partial','expectedTotal','retrieved','byType','missing','note','fastRead']),perCategory:Array.isArray(rx.perCategory)?(rx.perCategory as Obj[]).slice(0,10).map(x=>pick(x,['tab','read','expected','end','rounds','stalls','seconds','moreButtonLeft','reason'])):undefined,fastReadPass:Array.isArray(rx.perCategory)?(rx.perCategory as Obj[]).find(x=>x&&x.tab==='fast'):undefined,listed:Math.min(people.length,maxPeople),people:people.slice(0,maxPeople).map(p=>pick(p,['profileUrl','name','headline','reaction']))}:null,

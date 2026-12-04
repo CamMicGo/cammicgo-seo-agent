@@ -1,0 +1,65 @@
+/** Saved comments served page by page / by thread, and the compact view of a big comment read (unit tests). */
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {pageComments,sameCommentId,nameMatches} from '../lib/linkedin-comments.ts';
+import {assistantView} from '../lib/linkedin-reactions.ts';
+
+type O=Record<string,unknown>;
+const top=(n:number,author:string,o:O={})=>({key:'k'+n,commentId:`urn:li:comment:(activity:7534187042025480192,75342000000000${1000+n})`,author,text:`Commentaire ${n} (fixture).`,isReply:false,...o});
+const rep=(n:number,parent:O,author:string)=>({key:'k'+n,commentId:`urn:li:comment:(activity:7534187042025480192,75342000000000${1000+n})`,author,text:`Réponse ${n} (fixture).`,isReply:true,parentKey:parent.key,parentId:parent.commentId,parentAuthor:parent.author});
+const th=top(1,'Thierry Fautier',{replyCount:8,repliesRead:8});
+const others=Array.from({length:40},(_,i)=>top(100+i,'Personne '+i));
+const replies=Array.from({length:8},(_,i)=>rep(11+i,th,'Réponse '+(i+1)));
+const saved={status:'ok',postUrl:'https://www.linkedin.com/feed/update/urn:li:activity:7534187042025480192/',post:{author:'Arthur Mensch',contextActor:'Alfonso Villegas',commentCount:49},
+ comments:[th,...replies,...others],displayedCount:49,complete:true,checks:{countMatches:true,textsClean:true,threadsComplete:true,authorVerified:true},reportUrl:'https://seo.cammicgo.com/r/x'};
+
+test('saved comments: pages with nextOffset, without a new extraction', ()=>{
+  const p1=pageComments(saved,{offset:0,limit:20}) as O&{comments:O[]};
+  assert.equal(p1.status,'ok');
+  assert.equal(p1.savedTotal,49);
+  assert.equal(p1.returned,20);
+  assert.equal(p1.nextOffset,20);
+  const p3=pageComments(saved,{offset:40,limit:20}) as O;
+  assert.equal(p3.returned,9);
+  assert.equal(p3.nextOffset,null);
+  assert.equal((p1.post as O).author,'Arthur Mensch');
+});
+
+test('saved comments: one thread by author name or comment id, checked against its reply count', ()=>{
+  for(const thread of ['thierry fautier','753420000000001001',th.commentId as string]){
+    const t=pageComments(saved,{thread}) as O&{comments:O[];thread:O};
+    assert.equal(t.status,'ok',thread);
+    assert.equal(t.comments.length,9);
+    assert.equal(t.comments[0].author,'Thierry Fautier');
+    assert.deepEqual([t.thread.declaredReplies,t.thread.repliesRead,t.thread.complete],[8,8,true]);
+  }
+  const missing={...saved,comments:[th,...replies.slice(0,6),...others]};
+  const t=pageComments(missing,{thread:'Thierry Fautier'}) as O&{thread:O};
+  assert.equal(t.thread.complete,false);
+  assert.match(String(t.thread.note),/8 replies; 6 were read/);
+  const nf=pageComments(saved,{thread:'Inconnu Total'}) as O;
+  assert.equal(nf.status,'thread_not_found');
+});
+
+test('saved comments: full extraction shape (comments.comments) and author filter', ()=>{
+  const full={status:'ok',post:{author:'Arthur Mensch'},comments:{status:'ok',comments:saved.comments,displayedCount:49,complete:true},reactions:{people:[]}};
+  const r=pageComments(full,{author:'Personne 3'}) as O&{comments:O[]};
+  assert.equal(r.matching,1);
+  assert.equal(r.comments[0].author,'Personne 3');
+  assert.equal(pageComments({status:'ok'}).status,'no_saved_comments');
+  assert.equal(sameCommentId('7534200000000001001','urn:li:comment:(activity:1,7534200000000001001)'),true);
+  assert.equal(nameMatches('Thierry Fautier, PhD','thierry  FAUTIER'),true);
+});
+
+test('compact view of a big comment read keeps the comments (was comments: null)', ()=>{
+  const big={...saved,comments:saved.comments.map(c=>({...c,text:String(c.text).repeat(60)}))};
+  const v=assistantView(big) as O&{comments:O&{comments:O[]}};
+  assert.equal(v.compact,true);
+  assert.ok(v.comments,'comments kept');
+  assert.equal(v.comments.comments.length,49);
+  assert.equal(v.comments.complete,true);
+  assert.deepEqual(v.comments.checks,saved.checks);
+  assert.equal(v.comments.comments[0].replyCount,8);
+  assert.equal((v.post as O).author,'Arthur Mensch');
+  assert.equal((v.post as O).contextActor,'Alfonso Villegas');
+});
