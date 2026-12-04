@@ -3139,6 +3139,9 @@ public class MainActivity extends Activity {
     liReactionsBar.setProgress(liReactionsTotal > 0 ? Math.min(1000, rx * 1000 / liReactionsTotal) : 0);
     liReactionsBar.setSecondaryProgress(liReactionsTotal > 0 ? Math.min(1000, saved * 1000 / liReactionsTotal) : 0);
     liProgressNotify(liCommentsText.getText() + " · " + liReactionsText.getText(), rx, liReactionsTotal);
+    // The stop button repeats the same count (it is also moved by the app's own fast read, not only by the page).
+    if (linkedinStopButton != null && linkedinStopButton.getVisibility() == View.VISIBLE && linkedinStopButton.isEnabled() && rx > 0)
+      linkedinStopButton.setText(I18n.t(this, "li_stop_report") + " · " + I18n.t(this, "li_reactions_count", rx, liReactionsTotal < 0 ? "?" : String.valueOf(liReactionsTotal)));
   }
   private long liNotifiedAt = 0;
   /** The same counters in an ongoing notification, so they can be followed from any other app. */
@@ -3177,7 +3180,10 @@ public class MainActivity extends Activity {
   private void liShowProgress(JSONObject prog) {
     liTrackCounts(prog);
     if (linkedinStopButton == null || linkedinStopButton.getVisibility() != View.VISIBLE || liStopRequested) return;
-    String count = prog.has("reactionsRead") ? I18n.t(this, "li_reactions_count", prog.optInt("reactionsRead"), prog.isNull("expectedTotal") || !prog.has("expectedTotal") ? "?" : String.valueOf(prog.optInt("expectedTotal")))
+    // The app's own counter (fast read done by the app itself), not only the page's: the button said 0 / 4759
+    // while 1 727 reactions had been read.
+    int rxRead = Math.max(Math.max(prog.optInt("reactionsRead", 0), liReactionsRead), liLastPeople == null ? 0 : liLastPeople.length());
+    String count = prog.has("reactionsRead") || rxRead > 0 ? I18n.t(this, "li_reactions_count", rxRead, liReactionsTotal > 0 ? String.valueOf(liReactionsTotal) : prog.isNull("expectedTotal") || !prog.has("expectedTotal") ? "?" : String.valueOf(prog.optInt("expectedTotal")))
       : prog.has("commentsRead") ? I18n.t(this, "li_comments_count", prog.optInt("commentsRead")) : "";
     linkedinStopButton.setText(I18n.t(this, "li_stop_report") + (count.isEmpty() ? "" : " · " + count));
   }
