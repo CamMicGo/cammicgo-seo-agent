@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var VERSION = '2026.12.04-4';
+  var VERSION = '2026.12.04-5';
   if (window.__cmgLi && window.__cmgLi.version === VERSION) return;
 
   var env = { noLayout: !!window.__cmgLiNoLayout, delayScale: window.__cmgLiDelayScale == null ? 1 : window.__cmgLiDelayScale };
@@ -1225,7 +1225,7 @@
     var declared = {}; var addDeclared = function (d) { Object.keys(d || {}).forEach(function (k) { if (!declared[k] || declared[k] < d[k]) declared[k] = d[k]; }); };
     addDeclared(exp.declared);
     var passes = [{ sort: first, read: exp.comments.length, added: exp.comments.length }];
-    var sorted = first;
+    var sorted = first, afterSort = null;
     // A targeted thread read completely in the first sort needs no second pass.
     if ((o.targetCommentId || !(post.commentCount != null && Object.keys(all).length >= post.commentCount)) && !(focus && exp.focusDone) && !stopRequested()) {
       var sw;
@@ -1238,9 +1238,20 @@
       if (sw === 'recent' || sw === 'relevant' || sw === 'recent_from_notice') {
         // LinkedIn redraws the list after a sort change: the element read before can be gone (seen live: the
         // "Most recent" pass read 0). The post and its comment list are found again.
-        if (!scope.isConnected || !commentBlocks(scope).length) {
-          await waitFor(function () { invalidate(); var r2 = resolveScope(o); if (r2.scope) scope = widenForComments(r2.scope); return scope.isConnected && commentBlocks(scope).length; }, 8000, 400);
-        }
+        // Live 14:14: still 0 after 8 s — the new list is drawn lazily (scrolling) and may sit outside the old
+        // container. On a post page every comment of the page belongs to the post.
+        var findList = function () {
+          invalidate();
+          var r2 = resolveScope(o);
+          if (r2.scope) scope = widenForComments(r2.scope);
+          if ((!scope.isConnected || !commentBlocks(scope).length) && onPostPageNow()) {
+            var db = commentBlocks(document);
+            if (db.length) { var top = db[0].block; db.forEach(function (b) { top = lca(top, b.block) || top; }); scope = top; }
+          }
+          return scope.isConnected && commentBlocks(scope).length;
+        };
+        if (!scope.isConnected || !commentBlocks(scope).length) await waitFor(function () { if (findList()) return true; nudge(); return false; }, 15000, 500);
+        afterSort = { url: location.pathname.slice(0, 120), bodyLength: txt(document.body).length, scopeBlocks: scope.isConnected ? commentBlocks(scope).length : -1, documentBlocks: commentBlocks(document).length, replyControls: replyButtons(document).length, dialogs: openDialogs().length };
         var exp2 = await expandComments(scope, rounds, progress, post.commentCount, o.targetCommentId, focus);
         if (o.targetCommentId && markReplyTarget(scope, o.targetCommentId)) return {status:'ok', targetFound:true};
         addDeclared(exp2.declared);
@@ -1312,6 +1323,7 @@
       thread: thread || undefined,
       threadCandidates: focus && !thread ? every.filter(function (c) { return !c.isReply; }).slice(0, 40).map(function (c) { return { author: c.author, commentId: c.commentId, replyCount: c.replyCount }; }) : undefined,
       expandClicks: exp.clicks,
+      afterSort: afterSort || undefined,
       note: thread ? thread.note : (focus ? 'No top-level comment by ' + (focus.author || focus.id) + ' was found among the ' + every.filter(function (c) { return !c.isReply; }).length + ' read.' : (expected != null && comments.length < expected ? 'LinkedIn shows ' + expected + ' comments but only ' + comments.length + ' could be loaded (hidden, deleted or still collapsed).' : (expected == null ? 'LinkedIn shows no comment counter here: completeness cannot be checked.' : (complete ? 'All comments shown by LinkedIn were read.' : 'Every counted comment was found, but ' + reasons.join(', ') + '.')))),
     };
     // Comments still missing: list the reply / load-more controls left on the page (labels only) so the next
