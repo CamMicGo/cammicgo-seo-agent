@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var VERSION = '2026.12.04-9';
+  var VERSION = '2026.12.04-10';
   if (window.__cmgLi && window.__cmgLi.version === VERSION) return;
 
   var env = { noLayout: !!window.__cmgLiNoLayout, delayScale: window.__cmgLiDelayScale == null ? 1 : window.__cmgLiDelayScale };
@@ -525,6 +525,15 @@
       }).sort(function (x, y) { return txt(x).length - txt(y).length; })[0];
       if (hit) { var hm = ((txt(hit) || '').replace(/\s+/g, ' ').trim().match(CC) || label(hit).replace(/\s+/g, ' ').trim().match(CC)); if (hm) counts.comments = parseCount(hm[1]); }
     }
+    if (counts.reposts == null) {
+      // "12 republications" written over nested spans or after the other counters ("… · 12 republications").
+      var RC = /(?:^|[•·]\s*)(\d[\d\s.,]*\s*[kK]?)\s*(?:republications?|reposts?|partages?|compartidos?|weitergeleitet|condivisioni|compartilhamentos?)\b/i;
+      var hitR = qsa(c, 'span,div,li,p,a,button,[aria-label]').filter(function (e) {
+        var t = (txt(e) || '').replace(/\s+/g, ' ').trim(), l = label(e).replace(/\s+/g, ' ').trim();
+        return ((t.length < 80 && RC.test(t)) || (l.length < 80 && RC.test(l))) && !inCommentBlock(e, c) && !isChrome(e);
+      }).sort(function (x, y) { return txt(x).length - txt(y).length; })[0];
+      if (hitR) { var rm = (txt(hitR) || '').replace(/\s+/g, ' ').trim().match(RC) || label(hitR).replace(/\s+/g, ' ').trim().match(RC); if (rm) counts.reposts = parseCount(rm[1]); }
+    }
     var urn = p.urn || urnOf(c);
     return {
       postUrl: postUrlOf(urn),
@@ -727,6 +736,32 @@
     var count = {}; found.forEach(function (n) { count[n] = (count[n] || 0) + 1; });
     var best = Object.keys(count).map(Number).sort(function (a, b) { return count[b] - count[a] || b - a; })[0];
     return { value: best, candidates: Object.keys(count).slice(0, 8).map(function (k) { return k + '×' + count[k]; }) };
+  }
+  /**
+   * Every counter LinkedIn sent to the page for this post (next to its id): comments, reposts, reactions and the
+   * total of each reaction type — for the report, even when the page does not display them.
+   */
+  function dataCounts(postUrl) {
+    var id = (String(postUrl || location.href).match(/(?:activity|ugcPost|share)(?::|%3A|-)(\d{8,22})/i) || [])[1];
+    var out = { numComments: null, numShares: null, numLikes: null, reactionTypeCounts: null };
+    if (!id) return out;
+    var texts = [];
+    try { texts.push(document.documentElement.innerHTML.slice(0, 5000000)); } catch (e) { /* none */ }
+    if (window.__cmgLiTap && window.__cmgLiTap.texts) texts = texts.concat(window.__cmgLiTap.texts);
+    var votes = { numComments: {}, numShares: {}, numLikes: {} }, types = {};
+    texts.forEach(function (t) {
+      var at = -1, n = 0;
+      while ((at = t.indexOf(id, at + 1)) >= 0 && n++ < 40) {
+        var w = t.slice(Math.max(0, at - 6000), at + 6000).replace(/&quot;/g, '"');
+        w.replace(/"(numComments|numShares|numLikes)"\s*:\s*(\d{1,8})/g, function (_, k, v) { votes[k][v] = (votes[k][v] || 0) + 1; return _; });
+        w.replace(/\{[^{}]{0,300}"reactionType"\s*:\s*"([A-Z_]+)"[^{}]{0,300}\}/g, function (o, rt) { var c = o.match(/"count"\s*:\s*(\d{1,8})/); if (c) types[rt] = Math.max(types[rt] || 0, parseInt(c[1], 10)); return o; });
+      }
+    });
+    Object.keys(votes).forEach(function (k) { var ks = Object.keys(votes[k]); if (ks.length) out[k] = Number(ks.sort(function (a, b) { return votes[k][b] - votes[k][a] || b - a; })[0]); });
+    var NAMES = { LIKE: 'like', PRAISE: 'celebrate', APPRECIATION: 'support', EMPATHY: 'love', INTEREST: 'insightful', ENTERTAINMENT: 'funny' };
+    var rt = {}; Object.keys(types).forEach(function (k) { if (NAMES[k]) rt[NAMES[k]] = types[k]; });
+    if (Object.keys(rt).length) out.reactionTypeCounts = rt;
+    return out;
   }
   function onPostPageNow() { return /\/(feed\/update|posts)\//.test(location.pathname); }
   function resolveScope(o) {
@@ -1310,6 +1345,11 @@
       dataCount = dataCommentCount(o.postUrl || post.postUrl);
       if (dataCount.value != null) { post.commentCount = dataCount.value; post.commentCountSource = 'page_data'; }
     }
+    // Reposts and the total of each reaction type, from LinkedIn's own data (the page may not display them).
+    var dc = dataCounts(o.postUrl || post.postUrl);
+    if (post.repostCount == null && dc.numShares != null) { post.repostCount = dc.numShares; post.repostCountSource = 'page_data'; }
+    if (post.reactionCount == null && dc.numLikes != null) post.reactionCount = dc.numLikes;
+    if (dc.reactionTypeCounts) post.reactionTypeCounts = dc.reactionTypeCounts;
     var focus = o.threadCommentId || o.threadAuthor ? { id: o.threadCommentId || '', author: o.threadAuthor || '' } : null;
     var opened = 'already_open';
     scope = widenForComments(scope);
