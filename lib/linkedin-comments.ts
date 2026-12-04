@@ -60,3 +60,27 @@ export function pageComments(result:unknown,o:PageOpts={}){
   comments:page.map(x=>slim(x,o.maxText??3000)),
  };
 }
+
+/** The post's numeric id in a LinkedIn post URL or URN ("…urn:li:activity:7534…/" or "…-activity-7534…-x"). */
+export function postIdOf(v:unknown){const m=str(v).match(/(?:activity|ugcPost|share)(?::|%3A|-)(\d{8,22})/i);return m?m[1]:'';}
+/**
+ * A comment to reply to, located in saved reads of the same post (newest first): by comment id, or by author
+ * (a top-level comment first, then a reply). Several comments by that author → ambiguous, listed.
+ */
+export function locateSavedComment(results:Array<{id:string;result:unknown}>,postUrl:string,want:{author?:string;id?:string}){
+ const pid=postIdOf(postUrl);
+ for(const row of results){
+  const c=commentsOf(row.result);if(!c)continue;
+  const r=row.result as Obj, post=(r.post&&typeof r.post==='object'?r.post:c.box.post) as Obj|undefined;
+  const rid=postIdOf(r.postUrl)||postIdOf(c.box.postUrl)||postIdOf(post?.urn)||postIdOf(post?.postUrl);
+  if(!pid||rid!==pid)continue;
+  const hits=c.list.filter(x=>want.id?sameCommentId(x.commentId,want.id):nameMatches(x.author,want.author??''));
+  const tops=hits.filter(x=>!x.isReply), pick=want.id?hits:(tops.length?tops:hits);
+  if(!pick.length)continue;
+  const desc=(x:Obj)=>({commentId:x.commentId??null,author:x.author??null,isReply:!!x.isReply,parentAuthor:x.parentAuthor??null,text:str(x.text).slice(0,280)});
+  if(pick.length>1)return {status:'ambiguous' as const,jobId:row.id,candidates:pick.slice(0,10).map(desc)};
+  if(!pick[0].commentId)return {status:'no_comment_id' as const,jobId:row.id,comment:desc(pick[0])};
+  return {status:'found' as const,jobId:row.id,comment:desc(pick[0])};
+ }
+ return {status:'not_found' as const};
+}

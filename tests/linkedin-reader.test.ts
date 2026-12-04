@@ -717,3 +717,40 @@ test('unit: load-more labels in several languages, on one or two lines; reply to
   assert.equal(li._test.cleanCommentText('12'),'');
   assert.equal(li._test.sameCommentId('urn:li:comment:(activity:7534187042025480192,7534200000000001001)','7534200000000001001'),true);
 });
+
+test('fixture (live, 4 Dec): comments drawn only after scrolling, counter split over spans, comment ids naming the post — all 14 read, the post never taken from a comment', async ()=>{
+  const html=fixture('post-thread-fr.html')
+    // Counter as plain text over nested spans (no control): displayedCount stayed null live.
+    .replace('<button aria-label="14 commentaires">14 commentaires</button>','<span class="counts"><span>14</span> commentaires</span>')
+    // "Commenter" only opens the writing box on this layout.
+    .replace('<button aria-label="Commenter">Commenter</button>','<button aria-label="Commenter" onclick="document.getElementById(\'composer\').hidden=false;document.getElementById(\'composer\').focus()">Commenter</button><textarea id="composer" hidden aria-label="Ajouter un commentaire"></textarea>')
+    // Comment containers carry an id that also names the post (urn:li:fsd_comment:(…,urn:li:activity:…)).
+    .replace("return '<article class=\"cm\" data-id=","return '<article class=\"cm\" data-testid=\"comment-urn:li:fsd_comment:(75342000000000'+(1000+n)+',urn:li:activity:7534187042025480192)\" data-id=")
+    // Nothing is drawn until the page is scrolled.
+    .replace("var C=document.getElementById('comments');\nC.innerHTML=","var C=document.getElementById('comments');window.__drawn=0;window.scrollBy=function(){if(window.__drawn++)return;C.innerHTML=__first;};var __first=");
+  assert.match(html,/__first=card\(1/,'fixture rewrite applied');
+  const {w,li}=page('',MENSCH,{html});
+  assert.equal(w.document.querySelectorAll('article.cm').length,0,'no comment before scrolling');
+  const r=await li.readComments({postUrl:MENSCH});
+  assert.equal(r.status,'ok',JSON.stringify(r.diagnostics));
+  assert.equal(r.readerVersion,'2026.12.04-2');
+  assert.equal(r.scope,'urn');
+  assert.equal(r.post.author,'Arthur Mensch','the post, not a comment carrying the post id');
+  assert.match(r.post.text,/annonce/);
+  assert.equal(r.post.commentCount,14,'counter split over spans');
+  assert.equal(r.opened,'after_scroll','comments reached by scrolling, "Commenter" not clicked');
+  assert.equal(w.document.getElementById('composer').hidden,true,'writing box never opened');
+  assert.equal(r.retrieved,14);
+  assert.equal(r.complete,true);
+  noForbiddenClicks(w);
+});
+
+test('fixture: reply target found by comment id written differently (final number only)', async ()=>{
+  const {w,li}=page('post-thread-fr.html',MENSCH);
+  const r=await li.readComments({postUrl:MENSCH,targetCommentId:'753420000000001016'});
+  assert.equal(r.targetFound,true,'reply 6 (loaded on the 3rd page of replies) is marked');
+  const marked=w.document.querySelectorAll('[data-cmg-reply-target]');
+  assert.equal(marked.length,1);
+  assert.match(marked[0].textContent,/Réponse 6 \(fixture\)/);
+  noForbiddenClicks(w);
+});
