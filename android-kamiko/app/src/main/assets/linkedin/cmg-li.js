@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var VERSION = '2026.12.04-12';
+  var VERSION = '2026.12.04-13';
   if (window.__cmgLi && window.__cmgLi.version === VERSION) return;
 
   var env = { noLayout: !!window.__cmgLiNoLayout, delayScale: window.__cmgLiDelayScale == null ? 1 : window.__cmgLiDelayScale };
@@ -1770,7 +1770,9 @@
         text.replace(/"(\d[\d\s.,\u00a0\u202f]{0,9})\s*(commentaires?|comments?|comentarios?|kommentare?|commenti)"/gi, function (_, v) { var n = parseCount(v); if (n != null && T.totals.length < 20) T.totals.push(n); if (nc.length < 6) nc.push('text=' + v.trim()); return _; });
         var types = {}; text.replace(/"\$type"\s*:\s*"([^"]{3,120})"/g, function (_, t) { var k = t.split('.').slice(-1)[0]; types[k] = (types[k] || 0) + 1; return _; });
         T.bodies.push({ u: String(url).replace(/^https:\/\/www\.linkedin\.com/, '').slice(0, 220), n: text.length, counters: nc, types: Object.keys(types).sort(function (a, b) { return types[b] - types[a]; }).slice(0, 10).map(function (k) { return k + ':' + types[k]; }) });
-        if (T.texts.length < 6) T.texts.push(text.slice(0, 600000));
+        // A copy, never a slice: a slice keeps LinkedIn's whole answer (up to 7.5 MB) in memory; six of them
+        // with the page itself were too much for the phone (live 4 Dec 23:35: the page crashed, the app closed).
+        if (T.texts.length < 3) T.texts.push(JSON.parse(JSON.stringify(text.slice(0, 200000))));
       } catch (e) { /* never break the page */ }
     };
     var keep = function (url, method, headers, body) {
@@ -1930,8 +1932,8 @@
     var act = 'urn:li:activity:' + postId, e = encodeURIComponent;
     var bases = [
       '/voyager/api/feed/comments?count=50&q=comments&sortOrder=REVERSE_CHRONOLOGICAL&updateId=activity:' + postId + '&start=',
-      '/voyager/api/voyagerSocialDashComments?count=50&numReplies=50&q=comments&sortOrder=REVERSE_CHRONOLOGICAL&socialDetailUrn=' + e('urn:li:fsd_socialDetail:(' + act + ',' + act + ',urn:li:highlightedReply:-)') + '&start=',
-      '/voyager/api/voyagerSocialDashComments?count=50&numReplies=50&q=comments&sortOrder=REVERSE_CHRONOLOGICAL&updateUrn=' + e('urn:li:fsd_update:(' + act + ',MAIN_FEED,EMPTY,DEFAULT,false)') + '&start=',
+      '/voyager/api/voyagerSocialDashComments?count=50&numReplies=10&q=comments&sortOrder=REVERSE_CHRONOLOGICAL&socialDetailUrn=' + e('urn:li:fsd_socialDetail:(' + act + ',' + act + ',urn:li:highlightedReply:-)') + '&start=',
+      '/voyager/api/voyagerSocialDashComments?count=50&numReplies=10&q=comments&sortOrder=REVERSE_CHRONOLOGICAL&updateUrn=' + e('urn:li:fsd_update:(' + act + ',MAIN_FEED,EMPTY,DEFAULT,false)') + '&start=',
     ];
     var get = async function (u) {
       try {
@@ -1946,7 +1948,7 @@
       var first = await get(bases[b] + '0');
       var parsed = first.json ? apiCommentsOf(first.json, postId) : { comments: [], total: null };
       var types = {};
-      if (first.json) JSON.stringify(first.json).replace(/"\$type":"([^"]+)"/g, function (_, t) { var k = t.split('.').slice(-1)[0]; types[k] = (types[k] || 0) + 1; return _; });
+      ((first.json && (first.json.included || (first.json.data && first.json.data.included))) || []).slice(0, 400).forEach(function (x) { var k = String(x && x.$type || '').split('.').slice(-1)[0]; if (k) types[k] = (types[k] || 0) + 1; });
       probes.push({ url: bases[b].split('?')[0], status: first.status, read: parsed.comments.length, total: parsed.total, types: Object.keys(types).slice(0, 8), error: first.err || undefined });
       if (!parsed.comments.length) continue;
       if (parsed.total != null) total = parsed.total;
