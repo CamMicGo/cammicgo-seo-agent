@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var VERSION = '2026.12.04-2';
+  var VERSION = '2026.12.04-3';
   if (window.__cmgLi && window.__cmgLi.version === VERSION) return;
 
   var env = { noLayout: !!window.__cmgLiNoLayout, delayScale: window.__cmgLiDelayScale == null ? 1 : window.__cmgLiDelayScale };
@@ -755,6 +755,19 @@
     return !!a && !!b && (a === b || (!!last(a) && last(a) === last(b)));
   }
   function nameMatches(name, want) { var w = tokens(want || ''), n = norm(name || ''); return !!w.length && w.every(function (x) { return n.indexOf(x) >= 0; }); }
+  /**
+   * Controls of a comment card that are not its text: real buttons, and role=button elements that are short
+   * action or counter labels. LinkedIn's new layout wraps the comment TEXT itself in a role=button (tap to
+   * unfold): seen live, every text came back empty once all role=button elements were set aside.
+   */
+  function actionBox(e) {
+    if (!e || e.nodeType !== 1) return false;
+    if (e.tagName === 'BUTTON') return true;
+    if (attr(e, 'role') !== 'button') return false;
+    var t = (txt(e) || '').replace(/\s+/g, ' ').trim();
+    return t.length <= 40 && (!t || COUNTER_LINE_RX.test(t) || ACTION_LINE_RX.test(t) || !!actionKind(e) || isLoadMore(e));
+  }
+  function actionBoxes(root) { return qsa(root, 'button,[role=button]').filter(actionBox); }
   function commentKey(c) { return c.commentId || norm((c.authorProfileUrl || c.author) + '|' + c.text.slice(0, 200)); }
   var SEE_MORE_RX = /^(…\s*)?(see more|voir plus|plus|more|mehr anzeigen|ver m[aá]s|…more|…plus)$/i;
   function commentAnchors(scope) { return replyButtons(scope).filter(function (r) { return !isChrome(r); }); }
@@ -805,7 +818,7 @@
     // A counter ("12" in a dir="ltr" span inside the reaction button) is never the text: elements inside a
     // button, or holding the Like / Reply / reaction controls, are set aside, and counter lines are dropped.
     var nested = commentBlocks(scope).filter(function (x) { return x !== b && b.block.contains(x.block); }).map(function (x) { return x.block; });
-    var inButton = function (e) { var c = e.closest('button,[role=button]'); return !!c && b.block.contains(c); };
+    var inButton = function (e) { for (var c = e; c && c !== b.block; c = c.parentElement) if (actionBox(c)) return true; return false; };
     var holdsAction = function (e) { return controls(e).some(function (x) { var k = actionKind(x); return k === 'like' || k === 'reply' || k === 'reactionCount'; }); };
     var candidates = qsa(b.block, COMMENT_TEXT_SEL).filter(function (e) { return !(headerRoot && (headerRoot.contains(e) || e.contains(headerRoot))) && !sameLinks.some(function (a) { return a.contains(e) || e.contains(a); }) && !(b.reply && e.contains(b.reply)) && own(e) && !inButton(e) && !holdsAction(e) && !nested.some(function (n) { return n.contains(e); }) && cleanCommentText(txt(e)).length > 0; });
     candidates.sort(function (x, y) { return cleanCommentText(txt(y)).length - cleanCommentText(txt(x)).length; });
@@ -814,7 +827,7 @@
     if (!text) text = textAfterTime(b, scope, info);
     if (!text) {
       // Text = what is left of the block once the header, the action bar and nested replies are set aside.
-      var avoid = sameLinks.concat(headerRoot ? [headerRoot] : []).concat(b.reply ? [b.reply.parentElement] : []).concat(nested).concat(qsa(b.block, 'button,[role=button]'));
+      var avoid = sameLinks.concat(headerRoot ? [headerRoot] : []).concat(b.reply ? [b.reply.parentElement] : []).concat(nested).concat(actionBoxes(b.block));
       var parts = [];
       var walk = function (n) { arr(n.children).forEach(function (ch) { if (avoid.some(function (a) { return a === ch || a.contains(ch); })) return; if (avoid.some(function (a) { return ch.contains(a); })) { walk(ch); return; } if (vis(ch)) parts.push(txt(ch)); }); };
       walk(b.block);
@@ -877,7 +890,7 @@
    * the text. The text is what follows the time line, without action bar, counters and nested replies.
    */
   function textAfterTime(b, scope, info) {
-    var avoid = (b.reply ? [b.reply.parentElement] : []).concat(commentBlocks(scope).filter(function (x) { return x !== b && b.block.contains(x.block); }).map(function (x) { return x.block; })).concat(qsa(b.block, 'button,[role=button]'));
+    var avoid = (b.reply ? [b.reply.parentElement] : []).concat(commentBlocks(scope).filter(function (x) { return x !== b && b.block.contains(x.block); }).map(function (x) { return x.block; })).concat(actionBoxes(b.block));
     var parts = [];
     // An element holding only inline children (text with a mention or a hashtag link) is read whole.
     var inlineOnly = function (ch) { return !qsa(ch, 'div,p,ul,ol,li,section,article,header,footer,button,[role=button],time').length; };

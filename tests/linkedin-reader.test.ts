@@ -733,7 +733,7 @@ test('fixture (live, 4 Dec): comments drawn only after scrolling, counter split 
   assert.equal(w.document.querySelectorAll('article.cm').length,0,'no comment before scrolling');
   const r=await li.readComments({postUrl:MENSCH});
   assert.equal(r.status,'ok',JSON.stringify(r.diagnostics));
-  assert.equal(r.readerVersion,'2026.12.04-2');
+  assert.equal(r.readerVersion,'2026.12.04-3');
   assert.equal(r.scope,'urn');
   assert.equal(r.post.author,'Arthur Mensch','the post, not a comment carrying the post id');
   assert.match(r.post.text,/annonce/);
@@ -752,5 +752,20 @@ test('fixture: reply target found by comment id written differently (final numbe
   const marked=w.document.querySelectorAll('[data-cmg-reply-target]');
   assert.equal(marked.length,1);
   assert.match(marked[0].textContent,/Réponse 6 \(fixture\)/);
+  noForbiddenClicks(w);
+});
+
+test('fixture (live layout, 4 Dec): comment text wrapped in a role=button and controls as div[role=button] — texts read, counters kept apart', async ()=>{
+  const html=fixture('post-thread-fr.html')
+    .replace(`+'<div class="cm-body"><span>'+text+'</span></div>'`,`+'<div><div role="button" tabindex="0" class="cm-body"><div><span dir="ltr">'+text+'</span></div></div></div>'`)
+    .replace(`+'<span>|</span><button>Répondre</button>'`,`+'<span>|</span><div role="button" tabindex="0">Répondre</div>'`);
+  assert.match(html,/role="button" tabindex="0" class="cm-body"/);
+  const {w,li}=page('',MENSCH,{html});
+  const r=await li.readComments({postUrl:MENSCH});
+  assert.equal(r.readerVersion,'2026.12.04-3');
+  assert.equal(r.retrieved,14,JSON.stringify(r.badTexts));
+  for(const c of r.comments)assert.match(c.text,/fixture\)/,`${c.author}: ${c.text}`);
+  assert.equal(r.comments.find((c:Li)=>c.author==='Thierry Fautier').reactionCount,12);
+  assert.equal(r.complete,true);
   noForbiddenClicks(w);
 });
