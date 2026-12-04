@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var VERSION = '2026.12.04-6';
+  var VERSION = '2026.12.04-7';
   if (window.__cmgLi && window.__cmgLi.version === VERSION) return;
 
   var env = { noLayout: !!window.__cmgLiNoLayout, delayScale: window.__cmgLiDelayScale == null ? 1 : window.__cmgLiDelayScale };
@@ -758,6 +758,13 @@
     var m = s.match(REPLY_TOTAL_RX);
     return m ? parseCount(m[1]) : null;
   }
+  /** "Voir 9 autres réponses", "View 3 more replies": replies still to load (a page, not the total) → 9, 3. */
+  function replyMoreOf(s) {
+    s = String(s || '').replace(/\s+/g, ' ').trim();
+    if (s.length > 60 || !/\b(autres?|more|plus|weitere|m[aá]s|altre|outras?|pr[eé]c[eé]dentes?|previous|suppl[eé]mentaires?)\b/i.test(s)) return null;
+    var m = s.match(/(\d[\d\s.,]*)\s+(?:autres?\s+|more\s+|de plus\s+|weitere\s+|m[aá]s\s+|altre\s+|outras?\s+|previous\s+)?(?:r[eé]ponses?|replies|reply|respuestas?|respostas?|antworten|risposte)\b/i);
+    return m ? parseCount(m[1]) : null;
+  }
   /** Lines that are only a counter ("12", "12 réactions", "· 3 réponses"): never part of a comment's text. */
   var COUNTER_LINE_RX = /^(?:[•·|]\s*)*\d[\d\s.,]*\s*[kK]?(?:\s*(?:r[eé]actions?|reactions?|reacciones|reaktionen|reazioni|rea[cç][oõ]es|r[eé]ponses?|replies|reply|respuestas?|antworten|risposte|respostas?|likes?|j.aime|comments?|commentaires?|comentarios?|kommentare?|commenti))?(?:\s*[•·|])*$/i;
   function cleanCommentText(t) {
@@ -1039,6 +1046,14 @@
     return { b: blocks[i], next: next, matches: hits.length };
   }
   function inThread(e, t) { return (t.b.block.contains(e) || before(t.b.block, e)) && (!t.next || (!t.next.block.contains(e) && before(e, t.next.block))); }
+  /** The element holding the comments now: LinkedIn may redraw the list elsewhere or open a reply view. */
+  function liveScope(scope) {
+    if (scope && scope.isConnected && commentBlocks(scope).length) return scope;
+    var d = openDialogs().filter(function (x) { return !isReactionsDialog(x) && commentBlocks(x).length; }).pop();
+    if (d) return d;
+    if (onPostPageNow()) { var db = commentBlocks(document); if (db.length) { var top = db[0].block; db.forEach(function (b) { top = lca(top, b.block) || top; }); return top; } }
+    return scope;
+  }
   /** The top-level comment a control belongs to: the last one that starts before it. */
   function topBlockOf(scope, e) {
     var blocks = commentBlocks(scope), depth = threadComments(blocks, scope), top = null;
@@ -1085,9 +1100,23 @@
   }
   async function expandComments(scope, maxRounds, progress, expected, targetId, focus) {
     var done = typeof WeakSet !== 'undefined' ? new WeakSet() : { has: function () { return false; }, add: function () {} };
-    var clicks = 0, stable = 0, last = -1, collected = {}, retries = new WeakMap(), extra = 0, declared = {}, focusFound = false, focusDone = false;
+    var clicks = 0, stable = 0, last = -1, collected = {}, retries = new WeakMap(), extra = 0, declared = {}, atLeast = {}, adopt = {}, traces = [], focusFound = false, focusDone = false;
     var lroot = loaderRoot(scope);
-    function capture() { invalidate(); readCommentsNow(scope).forEach(function(c){ collected[c.key] = c; }); return Object.keys(collected).length; }
+    // Replies loaded where their parent is not (a reply view replacing the list): kept under the parent clicked.
+    function capture() {
+      invalidate();
+      scope = liveScope(scope);
+      readCommentsNow(scope).forEach(function (c) {
+        var a = adopt[c.key];
+        if (a && !c.isReply) { c.isReply = true; c.depth = 1; c.parentKey = a.key; c.parentId = a.id; c.parentAuthor = a.author; c.adoptedParent = true; }
+        var old = collected[c.key];
+        if (old && old.isReply && !c.isReply) { c.isReply = true; c.depth = 1; c.parentKey = old.parentKey; c.parentId = old.parentId; c.parentAuthor = old.parentAuthor; }
+        collected[c.key] = c;
+      });
+      return Object.keys(collected).length;
+    }
+    function repliesOf(k) { return Object.keys(collected).filter(function (x) { return collected[x].isReply && collected[x].parentKey === k; }).length; }
+    function pageNow() { return { href: location.pathname + (location.search ? '?' + location.search.slice(1, 60) : ''), bodyLength: txt(document.body).length, documentBlocks: commentBlocks(document).length, scopeBlocks: scope.isConnected ? commentBlocks(scope).length : -1, dialogs: openDialogs().length }; }
     // A control saying "8 réponses" gives the thread's total: kept to check the replies read against it.
     function noteDeclared(e) {
       var n = replyTotalOf(ctlText(e)) || replyTotalOf(label(e));
@@ -1096,6 +1125,27 @@
       if (!top) return;
       var k = commentKey(extractComment(top, scope));
       if (!declared[k] || declared[k] < n) declared[k] = n;
+    }
+    // "Voir 9 autres réponses": the thread has at least the replies shown now plus 9, remembered before the
+    // control disappears (seen live: the count was lost and the thread called complete with 1 reply).
+    function noteMore(e) {
+      var n = replyMoreOf(ctlText(e)) || replyMoreOf(label(e));
+      if (n == null) return;
+      var top = topBlockOf(scope, e);
+      if (!top) return;
+      var k = commentKey(extractComment(top, scope)), min = repliesOf(k) + n;
+      if (!atLeast[k] || atLeast[k] < min) atLeast[k] = min;
+    }
+    /** Waits for what a load-more click brings: new comments, then until the list stops growing (MutationObserver + polling). */
+    async function settle(clicked) {
+      var muts = 0, mo = null;
+      try { mo = new MutationObserver(function (l) { muts += l.length; }); mo.observe(document.body, { childList: true, subtree: true }); } catch (x) { /* none */ }
+      var fresh = function () { invalidate(); scope = liveScope(scope); return readCommentsNow(scope).some(function (c) { return !collected[c.key]; }); };
+      await waitFor(fresh, 12000, 400);
+      // Then as long as the page keeps changing, up to 6 s more.
+      for (var i = 0, seen = muts; i < 10; i++) { await sleep(600); if (muts === seen) break; seen = muts; }
+      try { if (mo) mo.disconnect(); } catch (x) { /* none */ }
+      return muts;
     }
     for (var round = 0; round < maxRounds; round++) {
       if (stopRequested()) break;  // "Stop and build the report" on the phone or linkedin_job_stop
@@ -1119,14 +1169,35 @@
       // Targeted read: once the comment is on the page, only its own thread is expanded.
       var ft = focus ? focusThread(scope, focus) : null;
       if (ft) { focusFound = true; loaders = loaders.filter(function (e) { return inThread(e, ft); }); }
-      var clicked = null;
-      if (loaders.length) { var e = loaders[0]; clicked = e; noteDeclared(e); done.add(e); retries.set(e,(retries.get(e)||0)+1); if (safeClick(clickable(e), 'expand_comments')) clicks++; }
+      var clicked = null, ctx = null;
+      if (loaders.length) {
+        var e = loaders[0]; clicked = e; noteDeclared(e); noteMore(e);
+        var topB = topBlockOf(scope, e);
+        if (topB) { var tc = extractComment(topB, scope); ctx = { key: commentKey(tc), id: tc.commentId, author: tc.author, block: topB.block, keysBefore: Object.keys(collected), label: ctlText(e).slice(0, 60), before: pageNow() }; }
+        done.add(e); retries.set(e,(retries.get(e)||0)+1); if (safeClick(clickable(e), 'expand_comments')) clicks++;
+      }
       targets = loaders;
-      if (ft && !loaders.length) { focusDone = true; break; }
+      // A thread still short of what its control announced is not finished: a few more tries (scrolling).
+      var short = ft ? (function () { var k = commentKey(extractComment(ft.b, scope)); return atLeast[k] && repliesOf(k) < atLeast[k]; })() : false;
+      if (ft && !loaders.length && (!short || stable >= 3)) { focusDone = !short; break; }
       if (!targets.length && expected != null && nBefore >= expected) break;
       if (!targets.length) scrollToLoad(scope);
-      await waitFor(function () { invalidate(); return readCommentsNow(scope).some(function(c){return !collected[c.key];}); }, targets.length ? 5000 : 3000, 500);
+      var muts = 0;
+      if (clicked) muts = await settle(clicked);
+      else await waitFor(function () { invalidate(); return readCommentsNow(scope).some(function(c){return !collected[c.key];}); }, 3000, 500);
       var n = capture();
+      if (ctx) {
+        // New comments read without a parent after a reply control of this comment: its replies.
+        var parentGone = !ctx.block.isConnected;
+        Object.keys(collected).forEach(function (k) {
+          if (ctx.keysBefore.indexOf(k) >= 0 || k === ctx.key) return;
+          var c = collected[k];
+          if (c.isReply || (c.author === ctx.author && !parentGone)) return;
+          if (parentGone) adopt[k] = { key: ctx.key, id: ctx.id, author: ctx.author };
+        });
+        n = capture();
+        if (traces.length < 12) traces.push({ label: ctx.label, before: ctx.before, after: pageNow(), mutations: muts, newComments: Object.keys(collected).length - ctx.keysBefore.length, repliesOfParent: repliesOf(ctx.key), parentStillThere: !parentGone, controlStillThere: !!(clicked && clicked.isConnected) });
+      }
       if (targetId && markReplyTarget(scope, targetId)) break;
       // LinkedIn keeps the same "load more" button for every page: only clicks that bring nothing count
       // towards giving up on it.
@@ -1150,7 +1221,7 @@
       last = n;
     }
     capture();
-    return { clicks: clicks, comments: Object.keys(collected).map(function(k){return collected[k];}), declared: declared, focusFound: focusFound, focusDone: focusDone };
+    return { clicks: clicks, comments: Object.keys(collected).map(function(k){return collected[k];}), declared: declared, atLeast: atLeast, traces: traces, scope: scope, focusFound: focusFound, focusDone: focusDone };
   }
 
   /** Comments rendered next to the post card instead of inside it: widen while no other post is included. */
@@ -1247,6 +1318,10 @@
     var all = {}; exp.comments.forEach(function (c) { all[c.key] = c; });
     var declared = {}; var addDeclared = function (d) { Object.keys(d || {}).forEach(function (k) { if (!declared[k] || declared[k] < d[k]) declared[k] = d[k]; }); };
     addDeclared(exp.declared);
+    var atLeast = {}; var addAtLeast = function (d) { Object.keys(d || {}).forEach(function (k) { if (!atLeast[k] || atLeast[k] < d[k]) atLeast[k] = d[k]; }); };
+    addAtLeast(exp.atLeast);
+    var traces = (exp.traces || []).slice();
+    if (exp.scope && exp.scope.isConnected) scope = exp.scope;
     var passes = [{ sort: first, read: exp.comments.length, added: exp.comments.length }];
     var sorted = first, afterSort = null;
     // A targeted thread read completely in the first sort needs no second pass.
@@ -1277,7 +1352,7 @@
         afterSort = { url: location.pathname.slice(0, 120), bodyLength: txt(document.body).length, scopeBlocks: scope.isConnected ? commentBlocks(scope).length : -1, documentBlocks: commentBlocks(document).length, replyControls: replyButtons(document).length, dialogs: openDialogs().length };
         var exp2 = await expandComments(scope, rounds, progress, post.commentCount, o.targetCommentId, focus);
         if (o.targetCommentId && markReplyTarget(scope, o.targetCommentId)) return {status:'ok', targetFound:true};
-        addDeclared(exp2.declared);
+        addDeclared(exp2.declared); addAtLeast(exp2.atLeast); traces = traces.concat(exp2.traces || []).slice(0, 12);
         var added = 0;
         exp2.comments.forEach(function (c) { if (!all[c.key]) { all[c.key] = c; added++; } });
         exp.clicks = (exp.clicks || 0) + (exp2.clicks || 0);
@@ -1292,6 +1367,8 @@
       var d = Math.max(c.replyCount || 0, declared[c.key] || 0);
       c.replyCount = d || c.replyCount || null;
       c.repliesRead = every.filter(function (x) { return x.isReply && x.parentKey === c.key; }).length;
+      // At least this many, from a "Voir 9 autres réponses" control (exact total unknown).
+      if (atLeast[c.key] && (c.replyCount == null || atLeast[c.key] > c.replyCount)) c.replyCountAtLeast = atLeast[c.key];
     });
     var expected = post.commentCount;
     post.commentSort = sorted;
@@ -1302,27 +1379,33 @@
       if (tops.length) {
         var top = tops[0], reps = every.filter(function (x) { return x.isReply && x.parentKey === top.key; });
         var tClean = [top].concat(reps).every(function (x) { return x.text && !counterOnly(x.text); });
-        thread = { comment: top, replies: reps, declaredReplies: top.replyCount, repliesRead: reps.length, otherMatches: tops.length - 1,
-          complete: top.replyCount != null ? reps.length >= top.replyCount && tClean : null,
-          note: top.replyCount == null ? 'LinkedIn shows no reply count for this comment: ' + reps.length + ' replies read, completeness cannot be checked.' : (reps.length >= top.replyCount ? (tClean ? 'All ' + top.replyCount + ' replies shown by LinkedIn were read.' : 'Every reply was found but some texts could not be read.') : 'LinkedIn shows ' + top.replyCount + ' replies but only ' + reps.length + ' could be loaded.') };
+        var need = top.replyCount != null ? top.replyCount : (top.replyCountAtLeast || null);
+        thread = { comment: top, replies: reps, declaredReplies: top.replyCount, declaredAtLeast: top.replyCountAtLeast || null, repliesRead: reps.length, otherMatches: tops.length - 1,
+          // Never complete without an exact count, nor below what a control announced.
+          complete: top.replyCount != null ? reps.length >= top.replyCount && tClean : (need != null && reps.length < need ? false : null),
+          note: top.replyCount != null ? (reps.length >= top.replyCount ? (tClean ? 'All ' + top.replyCount + ' replies shown by LinkedIn were read.' : 'Every reply was found but some texts could not be read.') : 'LinkedIn shows ' + top.replyCount + ' replies but only ' + reps.length + ' could be loaded.')
+            : need != null ? (reps.length < need ? 'LinkedIn announced at least ' + need + ' replies (a "more replies" control); only ' + reps.length + ' could be loaded.' : reps.length + ' replies read, at least as many as LinkedIn announced; the exact total is not shown.')
+            : 'LinkedIn shows no reply count for this comment: ' + reps.length + ' replies read, completeness cannot be checked.' };
       }
     }
     var comments = (thread ? [thread.comment].concat(thread.replies) : every).slice(0, limit);
     // Never "complete" when a count or a text does not add up.
     var badTexts = comments.filter(function (c) { return !c.text || counterOnly(c.text); });
-    var openThreads = comments.filter(function (c) { return !c.isReply && c.replyCount != null && c.repliesRead < c.replyCount; });
+    var openThreads = comments.filter(function (c) { var need = c.replyCount != null ? c.replyCount : c.replyCountAtLeast; return !c.isReply && need != null && c.repliesRead < need; });
     var checks = {
-      countMatches: thread ? (thread.declaredReplies == null ? null : thread.repliesRead >= thread.declaredReplies) : (expected != null ? comments.length >= expected : null),
+      countMatches: thread ? (thread.declaredReplies != null ? thread.repliesRead >= thread.declaredReplies : (thread.declaredAtLeast != null && thread.repliesRead < thread.declaredAtLeast ? false : null)) : (expected != null ? comments.length >= expected : null),
       textsClean: badTexts.length === 0,
-      threadsComplete: openThreads.length === 0,
+      // A targeted thread is complete only when its count is known and reached (live: true was shown with 1 reply of 10).
+      threadsComplete: thread ? thread.complete : openThreads.length === 0,
       authorVerified: post.authorCheck.match !== false && !!post.author,
     };
-    var complete = checks.countMatches === true && checks.textsClean && checks.threadsComplete && checks.authorVerified;
+    var complete = checks.countMatches === true && checks.textsClean && checks.threadsComplete === true && checks.authorVerified;
     var reasons = [];
     if (checks.countMatches === null) reasons.push(thread ? 'no_reply_count_shown' : 'no_comment_counter');
     else if (!checks.countMatches) reasons.push(thread ? 'replies_missing' : 'comments_missing');
     if (!checks.textsClean) reasons.push('texts_missing_or_counters');
-    if (!checks.threadsComplete) reasons.push('threads_with_missing_replies');
+    if (checks.threadsComplete === false) reasons.push('threads_with_missing_replies');
+    else if (checks.threadsComplete == null) reasons.push('reply_count_unknown');
     if (!checks.authorVerified) reasons.push('author_not_verified');
     var res = {
       readerVersion: VERSION,
@@ -1341,7 +1424,8 @@
       partial: !complete,
       checks: checks,
       incompleteReasons: complete ? undefined : reasons,
-      incompleteThreads: openThreads.length ? openThreads.slice(0, 20).map(function (c) { return { commentId: c.commentId, author: c.author, declared: c.replyCount, read: c.repliesRead }; }) : undefined,
+      incompleteThreads: openThreads.length ? openThreads.slice(0, 20).map(function (c) { return { commentId: c.commentId, author: c.author, declared: c.replyCount, atLeast: c.replyCountAtLeast || undefined, read: c.repliesRead }; }) : undefined,
+      clickTraces: traces.length ? traces : undefined,
       badTexts: badTexts.length ? badTexts.slice(0, 20).map(function (c) { return { commentId: c.commentId, author: c.author, text: c.text.slice(0, 60) }; }) : undefined,
       thread: thread || undefined,
       threadCandidates: focus && !thread ? every.filter(function (c) { return !c.isReply; }).slice(0, 40).map(function (c) { return { author: c.author, commentId: c.commentId, replyCount: c.replyCount }; }) : undefined,
