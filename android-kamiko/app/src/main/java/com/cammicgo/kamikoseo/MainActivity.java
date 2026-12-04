@@ -1928,7 +1928,7 @@ public class MainActivity extends Activity {
   private JSONObject liOpts(JSONObject job) {
     JSONObject o = new JSONObject();
     try {
-      for (String k : new String[]{"keywords", "author", "authorProfileUrl", "postUrl"}) {
+      for (String k : new String[]{"keywords", "author", "authorProfileUrl", "postUrl", "expectedAuthor", "threadAuthor", "threadCommentId"}) {
         String v = job.optString(k, "").trim();
         if (!v.isEmpty()) o.put(k, v.length() > 300 ? v.substring(0, 300) : v);
       }
