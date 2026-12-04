@@ -172,8 +172,8 @@ export function reportPayload(data:unknown,base=process.env.APP_BASE_URL||'https
   extraction:['ok','partial','failed','timeout'].includes(str(root.status))?str(root.status):null,stoppedByUser:root.stoppedByUser===true,
   lang:reportLang(root.uiLang),
   post:post?{author:str(post.author),authorProfileUrl:str(post.authorProfileUrl),photo:pic(post.authorPhotoUrl),headline:str(post.authorHeadline),time:str(post.time),text:str(post.text).slice(0,3000),url:str(root.postUrl)||str(post.postUrl),reactionCount:post.reactionCount??null,commentCount:post.commentCount??null,images:(Array.isArray(post.images)?post.images:[]).map(postPic).filter(Boolean).slice(0,4)}:null,
-  comments:comments?{displayed:comments.displayedCount??null,complete:comments.complete??null,items:(Array.isArray(comments.comments)?comments.comments as Obj[]:[]).slice(0,1500).map((c,i)=>({id:str(c.commentId)||'c'+i,parentId:str(c.parentId),author:str(c.author),url:str(c.authorProfileUrl),photo:pic(c.authorPhotoUrl),headline:str(c.authorHeadline),time:str(c.time),text:str(c.text).slice(0,3000),isReply:c.isReply===true,isPostAuthor:c.isPostAuthor===true,parentAuthor:str(c.parentAuthor),reactions:typeof c.reactionCount==='number'?c.reactionCount:null}))}:null,
-  reactions:reactions?{expected:reactions.expectedTotal??null,complete:reactions.complete??null,missing:Array.isArray(reactions.missing)?reactions.missing:[],people:(Array.isArray(reactions.people)?reactions.people as Obj[]:[]).slice(0,6000).map(p=>({name:str(p.name),url:str(p.profileUrl),photo:pic(p.photoUrl),headline:str(p.headline),reaction:str(p.reaction)}))}:null,
+  comments:comments?{displayed:comments.displayedCount??(post&&typeof post.commentCount==='number'?post.commentCount:null),complete:comments.complete??null,items:(Array.isArray(comments.comments)?comments.comments as Obj[]:[]).slice(0,1500).map((c,i)=>({id:str(c.commentId)||'c'+i,parentId:str(c.parentId),author:str(c.author),url:str(c.authorProfileUrl),photo:pic(c.authorPhotoUrl),headline:str(c.authorHeadline),time:str(c.time),text:str(c.text).slice(0,3000),isReply:c.isReply===true,isPostAuthor:c.isPostAuthor===true,parentAuthor:str(c.parentAuthor),reactions:typeof c.reactionCount==='number'?c.reactionCount:null}))}:null,
+  reactions:reactions?{expected:reactions.expectedTotal??null,complete:reactions.complete??null,inaccessible:typeof reactions.inaccessible==='number'?reactions.inaccessible:null,limitNote:str(reactions.limitNote).slice(0,400),missing:Array.isArray(reactions.missing)?reactions.missing:[],people:(Array.isArray(reactions.people)?reactions.people as Obj[]:[]).slice(0,6000).map(p=>({name:str(p.name),url:str(p.profileUrl),photo:pic(p.photoUrl),headline:str(p.headline),reaction:str(p.reaction)}))}:null,
  };
 }
 
@@ -389,7 +389,9 @@ export function engagementOf(r:Obj){
  const rc=r.reactions as Obj|null, cc=r.comments as Obj|null;
  return {reactions:people.length,expectedReactions:rc&&typeof rc.expected==='number'?rc.expected:null,comments:items.length,interactions:people.length+items.length,participants,
   replyRate:direct.length?Math.round(replied*1000/direct.length)/10:null,repliedDirect:replied,direct:direct.length,
-  complete:(rc?rc.complete!==false:true)&&(cc?cc.complete!==false:true)};
+  expectedComments:cc&&typeof cc.displayed==='number'?cc.displayed:null,
+  // "Complete" only when each part is known complete: an unknown total is not complete (live: "Complet" with 29 of 221).
+  complete:(rc?rc.complete===true:true)&&(cc?cc.complete===true:true)};
 }
 
 /**
@@ -445,11 +447,13 @@ export function reportHtml(r:Obj,base=process.env.APP_BASE_URL||'https://seo.cam
  // 2. Engagement dashboard (computed) + reaction chart with its people panel
  {
   const kpi=(v:string,l:string,cls='')=>`<div class="kpi${cls}"><b>${h(v)}</b><span>${h(l)}</span></div>`;
-  const kp=[kpi(eng.reactions+(eng.expectedReactions!=null&&eng.expectedReactions!==eng.reactions?' / '+eng.expectedReactions:''),W.reactions),kpi(String(eng.comments),W.comments),kpi(String(eng.interactions),W.interactions),kpi(String(eng.participants),W.participants),
+  // Real counters with the share read (coverage), never a bare number when LinkedIn shows more.
+  const cov=(n:number,t:number|null)=>t!=null&&t>0?`${n} / ${t} (${fmtPct(Math.round(n*1000/t)/10)})`:String(n);
+  const kp=[kpi(cov(eng.reactions,eng.expectedReactions),W.reactions+(eng.expectedReactions!=null&&eng.reactions<eng.expectedReactions?' · '+W.incomplete:'')),kpi(eng.expectedComments==null?eng.comments+' / ?':cov(eng.comments,eng.expectedComments),W.comments+(eng.expectedComments==null?' ('+W.notCalculable+')':eng.comments<eng.expectedComments?' · '+W.incomplete:'')),kpi(String(eng.interactions),W.interactions),kpi(String(eng.participants),W.participants),
    kpi(eng.replyRate==null?'—':fmtPct(eng.replyRate),W.replyRate+(eng.replyRate==null?' ('+W.notCalculable+')':' ('+eng.repliedDirect+'/'+eng.direct+')')),kpi(st==='complete'?W.complete:st==='partial'?W.stPartial:W.stFailed,W.stLabel+' · '+W.extraction,st==='complete'?' good':st==='partial'?' bad':' fail')];
   const metrics=(an?.metrics||[]).map(m=>kpi(m.value,m.label+(m.note?' — '+m.note:''))).join('');
   const chart=people.length?`<div class="split"><div class="card"><h3>${h(W.reactionsChart)}</h3>${reactionChart(types.map(t=>({type:t,count:groups.get(t)!.length})),people.length,rimg)}<p class="sub">${h(W.clickToFilter)}</p></div>${panel('pp-reaction','reaction',types,false)}</div>`:'';
-  parts.push(sec('engagement',h(W.dashboard),`<div class="kpis">${kp.join('')}${metrics}</div>${r.stoppedByUser?`<p class="stopnote">${h(W.stoppedNote.replace('{n}',String(eng.reactions)).replace('{t}',eng.expectedReactions==null?'?':String(eng.expectedReactions)))}</p>`:''}${chart}`));
+  parts.push(sec('engagement',h(W.dashboard),`<div class="kpis">${kp.join('')}${metrics}</div>${r.stoppedByUser?`<p class="stopnote">${h(W.stoppedNote.replace('{n}',String(eng.reactions)).replace('{t}',eng.expectedReactions==null?'?':String(eng.expectedReactions)))}</p>`:''}${reactions&&str(reactions.limitNote)?`<p class="stopnote">${h(str(reactions.limitNote))}</p>`:''}${chart}`));
  }
  // 3. Audience: domains (one per person), target audience, companies
  if(an){
@@ -586,6 +590,6 @@ export function assistantView(data:unknown,maxChars=60000,maxPeople=300):unknown
    comments:comments.map(c=>({...pick(c,['commentId','parentId','author','authorProfileUrl','authorHeadline','time','isReply','isPostAuthor','parentAuthor','reactionCount','replyCount','repliesRead']),text:str(c.text).slice(0,800)}))}:null,
   // Layout shape (no names, no texts) when the reader missed something: needed to adapt it to a new LinkedIn layout.
   layout:layoutDiag(cx,rx),
-  reactions:rx?{...pick(rx,['status','complete','partial','expectedTotal','retrieved','byType','missing','note','fastRead']),perCategory:Array.isArray(rx.perCategory)?(rx.perCategory as Obj[]).slice(0,10).map(x=>pick(x,['tab','read','expected','end','rounds','stalls','seconds','moreButtonLeft','reason'])):undefined,fastReadPass:Array.isArray(rx.perCategory)?(rx.perCategory as Obj[]).find(x=>x&&x.tab==='fast'):undefined,listed:Math.min(people.length,maxPeople),people:people.slice(0,maxPeople).map(p=>pick(p,['profileUrl','name','headline','reaction']))}:null,
+  reactions:rx?{...pick(rx,['status','complete','partial','expectedTotal','retrieved','byType','missing','note','fastRead','coverage','inaccessible','limitNote']),perCategory:Array.isArray(rx.perCategory)?(rx.perCategory as Obj[]).slice(0,10).map(x=>pick(x,['tab','read','expected','end','rounds','stalls','seconds','moreButtonLeft','reason'])):undefined,fastReadPass:Array.isArray(rx.perCategory)?(rx.perCategory as Obj[]).find(x=>x&&x.tab==='fast'):undefined,listed:Math.min(people.length,maxPeople),people:people.slice(0,maxPeople).map(p=>pick(p,['profileUrl','name','headline','reaction']))}:null,
  };
 }

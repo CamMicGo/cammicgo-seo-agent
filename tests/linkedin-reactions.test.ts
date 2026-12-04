@@ -348,7 +348,8 @@ test('status Complete / Partial / Failed are distinct; a stop on request shows r
  const html=reportHtml(p,B);
  assert.match(html,/<span class="stp partial">Partiel<\/span>/);
  assert.match(html,/Arrêté à la demande : 5 réactions lues sur 3400/);
- assert.match(html,/<b>5 \/ 3400<\/b><span>Réactions<\/span>/);
+ // Real counter with the share read, and "incomplet" next to it.
+ assert.match(html,/<b>5 \/ 3400 \(0,1 %\)<\/b><span>Réactions · incomplet<\/span>/);
  const none=reportPayload({...fixture(),status:'failed',comments:{comments:[]},reactions:{people:[],expectedTotal:16}},B)!;
  assert.equal(reportStatus(none),'failed');
  assert.match(reportHtml(none,B),/<span class="stp failed">Échec<\/span>/);

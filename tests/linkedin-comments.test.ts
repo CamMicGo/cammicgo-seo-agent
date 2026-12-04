@@ -81,3 +81,17 @@ test('reply target located by author in saved reads of the same post (never anot
   assert.equal(locateSavedComment(rows,'https://www.linkedin.com/feed/update/urn:li:activity:7999999999999999999/',{author:'Thierry Fautier'}).status,'not_found');
   assert.equal(locateSavedComment(rows,saved.postUrl,{id:'753420000000001001'}).status,'found');
 });
+
+test('report (live 20:13): 29 comments of 221 with no completeness known is never "Complet"; counters with coverage; LinkedIn limit shown', async ()=>{
+  const {reportPayload,reportStatus,reportHtml}=await import('../lib/linkedin-reactions.ts');
+  const B='https://seo.cammicgo.com';
+  const comments=Array.from({length:29},(_,i)=>({commentId:'c'+i,author:'P'+i,authorProfileUrl:'https://www.linkedin.com/in/p'+i+'/',text:'t'+i}));
+  const people=Array.from({length:30},(_,i)=>({name:'R'+i,profileUrl:'https://www.linkedin.com/in/r'+i+'/',reaction:'like'}));
+  const p=reportPayload({status:'ok',uiLang:'fr',postUrl:'https://www.linkedin.com/feed/update/urn:li:activity:7534187042025480192/',post:{author:'Arthur Mensch',commentCount:221},comments:{comments,complete:null},reactions:{people,expectedTotal:4889,complete:false,inaccessible:4859,limitNote:'LinkedIn gives at most about 3 000 people per reaction list.'}},B)!;
+  assert.equal(reportStatus(p),'partial');
+  const html=reportHtml(p,B);
+  assert.match(html,/29 \/ 221 \(13,1 %\)/);
+  assert.match(html,/30 \/ 4889 \(0,6 %\)/);
+  assert.match(html,/at most about 3 000 people/);
+  assert.doesNotMatch(html,/<span class="stp complete">/);
+});
