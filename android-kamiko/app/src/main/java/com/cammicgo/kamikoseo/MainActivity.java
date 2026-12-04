@@ -1085,7 +1085,16 @@ public class MainActivity extends Activity {
     // Shown while a post extraction runs: stops reading and builds the report from what was read.
     linkedinStopButton = toolButton(I18n.t(this, "li_stop_report"), UiIcons.Kind.DOC);
     linkedinStopButton.setVisibility(View.GONE);
-    linkedinStopButton.setOnClickListener(v -> { liStopRequested = true; v.setEnabled(false); ((Button) v).setText(I18n.t(this, "li_stopping")); });
+    linkedinStopButton.setOnClickListener(v -> {
+      liStopRequested = true; v.setEnabled(false); ((Button) v).setText(I18n.t(this, "li_stopping"));
+      // The counters stop meaning anything once the user stops: the bars and the notification go at once.
+      if (liProgressPanel != null) liProgressPanel.setVisibility(View.GONE);
+      liProgressNotify(null, 0, 0);
+      // If the reader does not hand back its result (page frozen, between two steps), the app ends the job
+      // itself with what was read, so nothing stays on screen.
+      final String stopping = liProgressJob;
+      if (stopping != null) ui.postDelayed(() -> { if (stopping.equals(liProgressJob) && !liFinishedJobs.contains(stopping)) liFinishWithBatches(stopping, "stopped by the user; what was read is kept"); }, 35000);
+    });
     LinearLayout stopRow = toolbarRow();
     stopRow.addView(linkedinStopButton, toolLp(0, 1, true));
     root.addView(stopRow, new LinearLayout.LayoutParams(-1, -2));
@@ -3118,7 +3127,8 @@ public class MainActivity extends Activity {
   }
   private void liDrawCounts() {
     if (liProgressPanel == null) return;
-    if (liProgressJob == null) { liProgressPanel.setVisibility(View.GONE); liProgressNotify(null, 0, 0); return; }
+    if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) { ui.post(this::liDrawCounts); return; }
+    if (liProgressJob == null || liStopRequested) { liProgressPanel.setVisibility(View.GONE); liProgressNotify(null, 0, 0); return; }
     liProgressPanel.setVisibility(View.VISIBLE);
     int received = liLastPeople == null ? 0 : liLastPeople.length(), saved;
     synchronized (this) { saved = liSentPeople.size(); }
@@ -3137,6 +3147,8 @@ public class MainActivity extends Activity {
       android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
       if (nm == null) return;
       if (text == null) { nm.cancel(43); liNotifiedAt = 0; return; }
+      // A late update (another thread, a progress message in flight) never brings back a finished job's bar.
+      if (liProgressJob == null || liStopRequested) { nm.cancel(43); return; }
       long now = System.currentTimeMillis();
       if (now - liNotifiedAt < 2000) return;
       liNotifiedAt = now;
@@ -3287,6 +3299,8 @@ public class MainActivity extends Activity {
   }
 
   private void finishLinkedInJob(String id, JSONObject result, String error) {
+    // Views can only change on the main thread: called from elsewhere, the bars stayed on screen.
+    if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) { ui.post(() -> finishLinkedInJob(id, result, error)); return; }
     if (id != null && !id.isEmpty()) { if (liFinishedJobs.contains(id)) return; liFinishedJobs.add(id); }
     // The page must not go on reading for a job that is over (it would scroll for nothing).
     if (linkedinWeb != null && id != null && id.equals(liProgressJob)) linkedinWeb.evaluateJavascript("window.__cmgLiStop=true;", null);

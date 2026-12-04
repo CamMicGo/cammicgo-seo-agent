@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var VERSION = '2026.12.04-1';
+  var VERSION = '2026.12.04-2';
   if (window.__cmgLi && window.__cmgLi.version === VERSION) return;
 
   var env = { noLayout: !!window.__cmgLiNoLayout, delayScale: window.__cmgLiDelayScale == null ? 1 : window.__cmgLiDelayScale };
@@ -249,7 +249,9 @@
   }
   function ownUrn(e) {
     if (!e || !e.attributes) return '';
-    for (var i = 0; i < e.attributes.length; i++) { var u = urnFromString(e.attributes[i].value); if (u && !/urn(?::|%3A)li(?::|%3A)comment/i.test(e.attributes[i].value)) return u; }
+    // An attribute that names a comment (urn:li:comment, urn:li:fsd_comment, commentUrn=…) belongs to a comment,
+    // not to the post: seen live, a comment was taken for the post ("scope: urn", no author, its text as the post).
+    for (var i = 0; i < e.attributes.length; i++) { var u = urnFromString(e.attributes[i].value); if (u && !/comment/i.test(e.attributes[i].value)) return u; }
     return '';
   }
   /** The post's own URN: on the container, then permalink links, then the first URN inside (not a comment). */
@@ -389,10 +391,10 @@
     qsa(root, '*').slice(0, 8000).forEach(function (e) {
       if (!ownUrn(e) || isChrome(e)) return;
       if (/^(A|BUTTON|IMG|SPAN|svg|SVG|USE|TIME)$/.test(e.tagName)) return;
-      if (txt(e).length < 40) return;
+      if (txt(e).length < 40 || inCommentBlock(e, root)) return;
       found.push({ el: e, via: 'urn' }); strategies.urn++;
     });
-    qsa(root, LEGACY_POST).filter(vis).forEach(function (e) { if (txt(e).length >= 40) { found.push({ el: e, via: 'legacy' }); strategies.legacy++; } });
+    qsa(root, LEGACY_POST).filter(vis).forEach(function (e) { if (txt(e).length >= 40 && !inCommentBlock(e, root)) { found.push({ el: e, via: 'legacy' }); strategies.legacy++; } });
 
     // Action-bar posts first (they hold the author and the actions); URN/legacy elements only add their
     // URN to the post they belong to, and stand alone only when no action-bar post overlaps them.
@@ -509,6 +511,16 @@
       // Mobile: reaction icons followed by a bare number.
       var bare = qsa(c, 'span,div,button,a').find(function (e) { return !e.children.length && /^\d[\d\s.,]*$/.test(txt(e)) && !inCommentBlock(e, c) && e.previousElementSibling && qsa(e.previousElementSibling, 'img,svg').concat([e.previousElementSibling]).some(function (i) { return isReactionIcon(i); }); });
       if (bare) counts.reactions = parseCount(txt(bare));
+    }
+    if (counts.comments == null) {
+      // Mobile post pages: the counter is plain text split over nested spans ("<span>82</span> commentaires"),
+      // sometimes after the reaction total ("1 234 · 82 commentaires"). Seen live: displayedCount stayed null.
+      var CC = /^(?:[\d\s.,]+[kK]?\s*[•·]\s*)?(\d[\d\s.,]*\s*[kK]?)\s*(?:commentaires?|comments?|comentarios?|coment[aá]rios?|kommentare?|commenti)\b(?:\s*[•·].*)?$/i;
+      var hit = qsa(c, 'span,div,li,p,a,button,[aria-label]').filter(function (e) {
+        var t = (txt(e) || '').replace(/\s+/g, ' ').trim(), l = label(e).replace(/\s+/g, ' ').trim();
+        return ((t.length < 60 && CC.test(t)) || (l.length < 60 && CC.test(l))) && !inCommentBlock(e, c) && !isChrome(e);
+      }).sort(function (x, y) { return txt(x).length - txt(y).length; })[0];
+      if (hit) { var hm = ((txt(hit) || '').replace(/\s+/g, ' ').trim().match(CC) || label(hit).replace(/\s+/g, ' ').trim().match(CC)); if (hm) counts.comments = parseCount(hm[1]); }
     }
     var urn = p.urn || urnOf(c);
     return {
@@ -677,6 +689,7 @@
    * Where the target post lives: a marked post, an open comment panel/sheet (e.g. over search results),
    * the post matching the given URL/keywords/author, or the only post on the page.
    */
+  function onPostPageNow() { return /\/(feed\/update|posts)\//.test(location.pathname); }
   function resolveScope(o) {
     o = o || {};
     var want = { keywords: o.keywords, author: o.author, authorProfileUrl: o.authorProfileUrl, urn: urnFromString(o.postUrl || '') };
@@ -690,8 +703,12 @@
     }
     var posts = findPosts().posts;
     if (!posts.length) return { scope: null, how: 'no_post', candidates: 0 };
-    if (want.urn) { var byUrn = posts.filter(function (p) { return sameTarget(p.urn || urnOf(p.el), want.urn); }); if (byUrn.length) return { scope: byUrn[0].el, how: 'urn' }; }
-    var onPostPage = /\/(feed\/update|posts)\//.test(location.pathname);
+    if (want.urn) {
+      var byUrn = posts.filter(function (p) { return sameTarget(p.urn || urnOf(p.el), want.urn); });
+      byUrn.sort(function (a, b) { return (b.vias.actionBar ? 2 : 0) + (b.actor ? 1 : 0) - (a.vias.actionBar ? 2 : 0) - (a.actor ? 1 : 0) || txt(b.el).length - txt(a.el).length; });
+      if (byUrn.length && (byUrn[0].vias.actionBar || byUrn[0].actor || !onPostPageNow())) return { scope: byUrn[0].el, how: 'urn' };
+    }
+    var onPostPage = onPostPageNow();
     if (posts.length === 1) return { scope: posts[0].el, how: 'single_post' };
     if (want.keywords || want.author || want.authorProfileUrl) {
       var ranked = posts.map(function (p) { return { p: p, m: matchScore(extractPost(p), want) }; }).filter(function (x) { return (want.author || want.authorProfileUrl) ? x.m.authorMatch : x.m.keywordHits > 0; }).sort(function (a, b) { return b.m.score - a.m.score; });
@@ -1073,7 +1090,8 @@
         })[0];
         if (ex) { extra++; done.add(ex); if (safeClick(clickable(ex), 'expand_comments')) { clicks++; stable = 0; last = n; await waitFor(function () { invalidate(); return readCommentsNow(scope).some(function (c) { return !collected[c.key]; }); }, 5000, 500); capture(); continue; } }
       }
-      if (n === last && !targets.length) { if (++stable >= (expected != null && n < expected ? 6 : 2)) break; } else stable = 0;
+      // Without LinkedIn's counter the end cannot be checked: the list (often loaded by scrolling) gets more tries.
+      if (n === last && !targets.length) { if (++stable >= (expected != null && n < expected ? 6 : expected == null ? 4 : 2)) break; } else stable = 0;
       last = n;
     }
     capture();
@@ -1102,7 +1120,8 @@
   /** Opens the target post's comments (never a menu), expands threads and reads every rendered comment. */
   function markReplyTarget(scope, id) {
     invalidate();
-    var matches = commentBlocks(scope).filter(function(b) { return commentIdOf(b) === id && b.reply && vis(b.reply); });
+    var seenEl = [];
+    var matches = commentBlocks(scope).filter(function(b) { if (!(sameCommentId(commentIdOf(b), id) && b.reply && vis(b.reply)) || seenEl.indexOf(b.reply) >= 0) return false; seenEl.push(b.reply); return true; });
     if (matches.length !== 1) return false;
     qsa(document, '[data-cmg-reply-target]').forEach(function(e){ e.removeAttribute('data-cmg-reply-target'); });
     matches[0].block.setAttribute('data-cmg-reply-target', id);
@@ -1126,6 +1145,14 @@
     var focus = o.threadCommentId || o.threadAuthor ? { id: o.threadCommentId || '', author: o.threadAuthor || '' } : null;
     var opened = 'already_open';
     scope = widenForComments(scope);
+    // Mobile post pages draw the comments only once the page is scrolled to them; clicking "Commenter" there
+    // opens the writing box instead (seen live: 0 comment, page of 1 821 characters). Scroll first.
+    var nudge = function () { try { window.scrollBy(0, Math.round((window.innerHeight || 800) * 0.9)); } catch (x) { /* no layout */ } scrollers(scope).forEach(function (el) { el.scrollTop = el.scrollHeight; }); };
+    if (!commentBlocks(scope).length && (post.commentCount == null || post.commentCount > 0)) {
+      var s0 = s;
+      await waitFor(function () { nudge(); invalidate(); scope = widenForComments(s0.scope); return commentBlocks(scope).length; }, onPostPageNow() ? 7000 : 2500, 500);
+      if (commentBlocks(scope).length) opened = 'after_scroll';
+    }
     if (!commentBlocks(scope).length) {
       var op = findCommentOpener(scope);
       if (op && op.e.tagName === 'A' && op.e.href && op.e.href.split('#')[0] !== location.href.split('#')[0] && !/^javascript:/i.test(op.e.href) && /linkedin\.com/.test(op.e.href)) {
@@ -1137,8 +1164,11 @@
         var panel = openDialogs().filter(function (d) { return !isReactionsDialog(d) && replyButtons(d).length; }).pop();
         if (panel && !scope.contains(panel)) scope = panel;
         scope = widenForComments(scope);
+        if (!commentBlocks(scope).length) nudge();
         return commentBlocks(scope).length || (post.commentCount === 0);
-      }, 9000, 350);
+      }, 12000, 400);
+      // The writing box opened by "Commenter" is closed again (keyboard down): nothing is ever typed here.
+      try { var ae = document.activeElement; if (ae && (ae.isContentEditable || /^(TEXTAREA|INPUT)$/.test(ae.tagName))) ae.blur(); } catch (x) { /* none */ }
     }
     var limit = Math.max(1, Math.min(2000, o.limit || 100));
     // Both sorts: "Most relevant" hides some comments, "Most recent" can stop early on big posts.
@@ -1214,6 +1244,7 @@
     if (!checks.threadsComplete) reasons.push('threads_with_missing_replies');
     if (!checks.authorVerified) reasons.push('author_not_verified');
     var res = {
+      readerVersion: VERSION,
       status: focus && !thread ? 'thread_not_found' : (comments.length ? 'ok' : (expected === 0 ? 'no_comments' : (opened === 'no_comment_control' ? 'comment_control_missing' : 'extraction_failed'))),
       post: post,
       postUrl: post.postUrl || (/\/(feed\/update|posts)\//.test(location.pathname) ? location.href.split('?')[0] : null),
@@ -1902,6 +1933,7 @@
     if (post && r.expectedTotal != null && post.reactionCount !== r.expectedTotal && !(post.reactionCount && r.expectedTotal < post.reactionCount * 0.5)) { post.reactionCountOnPost = post.reactionCount; post.reactionCount = r.expectedTotal; }
     var out = {
       // ok = complete; partial = something read but not everything (or stopped on request); failed = nothing.
+      readerVersion: VERSION,
       status: c.status !== 'ok' && r.status !== 'ok' && !(r.people || []).length ? 'failed' : (c.status === 'ok' && r.status === 'ok' && c.complete !== false && r.complete === true && !stopRequested() ? 'ok' : 'partial'),
       stoppedByUser: stopRequested(),
       post: post,

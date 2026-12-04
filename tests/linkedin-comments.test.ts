@@ -63,3 +63,21 @@ test('compact view of a big comment read keeps the comments (was comments: null)
   assert.equal((v.post as O).author,'Arthur Mensch');
   assert.equal((v.post as O).contextActor,'Alfonso Villegas');
 });
+
+test('reply target located by author in saved reads of the same post (never another post)', async ()=>{
+  const {locateSavedComment,postIdOf}=await import('../lib/linkedin-comments.ts');
+  assert.equal(postIdOf('https://www.linkedin.com/posts/arthur-mensch_x-activity-7534187042025480192-AbCd'),'7534187042025480192');
+  const other={id:'j-other',result:{...saved,postUrl:'https://www.linkedin.com/feed/update/urn:li:activity:7111111111111111111/'}};
+  const rows=[other,{id:'j1',result:saved}];
+  const f=locateSavedComment(rows,'https://www.linkedin.com/feed/update/urn:li:activity:7534187042025480192/',{author:'Thierry Fautier'});
+  assert.equal(f.status,'found');
+  assert.equal(f.jobId,'j1');
+  assert.equal((f as {comment:O}).comment.commentId,th.commentId);
+  const r=locateSavedComment(rows,'https://www.linkedin.com/feed/update/urn:li:activity:7534187042025480192/',{author:'Réponse 3'});
+  assert.equal(r.status,'found','a reply can be targeted too');
+  assert.equal((r as {comment:O}).comment.isReply,true);
+  const two={id:'j2',result:{...saved,comments:[th,top(2,'Thierry Fautier'),...replies]}};
+  assert.equal(locateSavedComment([two],saved.postUrl,{author:'Thierry Fautier'}).status,'ambiguous');
+  assert.equal(locateSavedComment(rows,'https://www.linkedin.com/feed/update/urn:li:activity:7999999999999999999/',{author:'Thierry Fautier'}).status,'not_found');
+  assert.equal(locateSavedComment(rows,saved.postUrl,{id:'753420000000001001'}).status,'found');
+});

@@ -452,7 +452,24 @@ async function handler(req:NextRequest){
     return result;
    };
    server.registerTool('linkedin_comment_post',{title:'Comment on a LinkedIn post via Android',annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true},description:'Two-step confirmation required. Adds a top-level comment to an exact LinkedIn post through the paired Android app. First confirm=false, then explicit approval in a NEW user message.',inputSchema:linkedInCommentInput.omit({commentId:true})},async a=>linkedinCommentAction(a,false));
-   server.registerTool('linkedin_reply_comment',{title:'Reply to a specific LinkedIn comment via Android',annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true},description:'Two-step confirmation required. Reply to a specific commentId returned by linkedin_post_comments. Never send a top-level comment as a fallback.',inputSchema:linkedInCommentInput.required({commentId:true})},async a=>linkedinCommentAction(a,true));
+   server.registerTool('linkedin_reply_comment',{title:'Reply to a specific LinkedIn comment via Android',annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true},description:'Two-step confirmation required. Reply to ONE specific comment: give its commentId (from linkedin_post_comments, linkedin_comment_thread or linkedin_saved_comments), or commentAuthor to locate it in the comments read from this post during the last 24 hours (if it was never read, call linkedin_comment_thread {postUrl, commentAuthor} first). The preview shows the comment that will be answered (author and text): show it to the user. The phone opens the post, expands the replies until it finds that exact comment, and answers it; it never sends a top-level comment as a fallback.',
+    inputSchema:linkedInCommentInput.extend({commentAuthor:z.string().max(150).optional().default('').describe('Author of the comment to answer, when its commentId is not known')}).refine(v=>!!v.commentId||v.commentAuthor.trim().length>=2,'Give commentId or commentAuthor')},
+    async a=>{
+     let target:Record<string,unknown>|undefined;
+     if(!a.confirm||!a.commentId){
+      const liRelay=await import('@/lib/linkedin-relay');const lc=await import('@/lib/linkedin-comments');
+      const loc=lc.locateSavedComment(await liRelay.recentPostCommentsJobs(user.id,10),a.postUrl,{id:a.commentId,author:a.commentAuthor});
+      if(!a.commentId){
+       if(loc.status==='ambiguous')return asText({status:'ambiguous_comment',candidates:loc.candidates,messageForUser:'Several comments match: ask the user which one (author and text), then call again with its commentId.'});
+       if(loc.status!=='found')return asText({status:'comment_not_located',messageForUser:'This comment was not found in the comments read from this post in the last 24 hours. Call linkedin_comment_thread {postUrl, commentAuthor} first, then reply with the commentId it returns.'});
+       a={...a,commentId:String(loc.comment.commentId)};
+      }
+      if(loc.status==='found')target=loc.comment;
+     }
+     const res=await linkedinCommentAction(a,true);
+     if(!a.confirm&&target){const first=res.content?.[0];if(first&&'text' in first)try{return asText({...JSON.parse(first.text),replyingTo:target});}catch{/* keep as is */}}
+     return res;
+    });
    const REACTIONS=['like','celebrate','support','love','insightful','funny'] as const;
    server.registerTool('linkedin_react',{title:'React to a LinkedIn post or comment via Android',annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:true},description:'Two-step confirmation required. Adds the user\'s reaction (like, celebrate, support, love, insightful, funny) to an exact LinkedIn post, or to one of its comments with commentId from linkedin_post_comments, through the paired Android app. Never removes a reaction. If the user already reacted with the same type, nothing is clicked; if they reacted with another type that the app can read (e.g. like instead of love), it is changed to the requested one through LinkedIn\'s reaction bar, and the result gives previous. The result is verified on the page (verified=true). First confirm=false, show the target and reaction, then confirm=true only after explicit approval in a NEW user message.',
     inputSchema:z.object({postUrl:linkedInPostUrl,commentId:z.string().min(1).max(250).optional(),reaction:z.enum(REACTIONS).optional().default('like'),confirm:z.boolean().optional().default(false),confirmationToken:z.string().max(100).optional()})},

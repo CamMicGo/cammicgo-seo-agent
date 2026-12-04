@@ -577,7 +577,7 @@ export function assistantView(data:unknown,maxChars=60000,maxPeople=300):unknown
  return {
   compact:true,
   note:`Large post: this answer is compact (no photo links, no Markdown list). Give the user reportUrl: the report page shows every person with photo and profile link.${people.length>maxPeople?` Only ${maxPeople} of the ${people.length} people who reacted are listed here: classify them as a sample and say so.`:''}`,
-  reportUrl:root.reportUrl,status:root.status,postUrl:root.postUrl,uiLang:root.uiLang,consistency:root.consistency,
+  reportUrl:root.reportUrl,status:root.status,postUrl:root.postUrl,uiLang:root.uiLang,consistency:root.consistency,readerVersion:root.readerVersion??(cx&&cx.readerVersion),
   // Why a read ended (fast read reason, app finish, time limit): needed to tell a LinkedIn limit from a bug.
   timedOut:root.timedOut,finishedByApp:root.finishedByApp,stoppedByUser:root.stoppedByUser,
   post:post?pick(post,['author','authorProfileUrl','authorHeadline','contextActor','authorCheck','time','text','reactionCount','commentCount','repostCount','imageCount','commentSort','commentPasses']):null,

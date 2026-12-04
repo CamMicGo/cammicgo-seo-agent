@@ -176,13 +176,13 @@ export async function getLinkedIn(userId:string,id:string):Promise<LinkedInJobRo
  return row;
 }
 export {jobState} from '@/lib/linkedin';
-/** The latest finished post extraction that still holds its result (kept 24 hours), for paging without a new run. */
-export async function latestPostCommentsJob(userId:string):Promise<LinkedInJobRow|null>{
- if(!/^[0-9a-f-]{36}$/i.test(userId))return null;
+/** Finished post extractions that still hold their result (kept 24 hours), newest first, for reuse without a new run. */
+export async function recentPostCommentsJobs(userId:string,limit=10):Promise<LinkedInJobRow[]>{
+ if(!/^[0-9a-f-]{36}$/i.test(userId))return [];
  await sweepLinkedInResults(userId);
- const rows=await sb<LinkedInJobRow[]>('/rest/v1/cmg_linkedin_jobs?user_id=eq.'+userId+'&operation=eq.post_comments&status=eq.done&result=not.is.null&order=completed_at.desc&limit=1&select=id,operation,status,result,error,created_at,claimed_at,completed_at,expires_at').catch(()=>[] as LinkedInJobRow[]);
- return rows[0]??null;
+ return sb<LinkedInJobRow[]>('/rest/v1/cmg_linkedin_jobs?user_id=eq.'+userId+'&operation=eq.post_comments&status=eq.done&result=not.is.null&order=completed_at.desc&limit='+Math.min(20,Math.max(1,limit))+'&select=id,operation,status,result,error,created_at,claimed_at,completed_at,expires_at').catch(()=>[] as LinkedInJobRow[]);
 }
+export async function latestPostCommentsJob(userId:string):Promise<LinkedInJobRow|null>{return (await recentPostCommentsJobs(userId,1))[0]??null;}
 /** Is the phone's LinkedIn control polling right now (app open, control allowed)? */
 export async function linkedInControlActive(userId:string){
  const rows=await sb<Array<{id:string}>>('/rest/v1/cmg_devices?user_id=eq.'+userId+'&revoked_at=is.null&linkedin_seen_at=gt.'+encodeURIComponent(new Date(Date.now()-30_000).toISOString())+'&select=id&limit=1').catch(()=>[]);
