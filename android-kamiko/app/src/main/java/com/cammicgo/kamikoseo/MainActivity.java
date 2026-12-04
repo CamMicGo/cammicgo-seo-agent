@@ -135,6 +135,8 @@ public class MainActivity extends Activity {
       if (!linkedinControlOn) return;
       // Watchdog: a job that never reports back (page frozen, callback lost) must not block the queue forever.
       // A post extraction counts from its last progress (it may legitimately run for many minutes).
+      // Busy with no job at all (a lost answer): the queue is freed after 2 minutes.
+      if (linkedinPollBusy && linkedinBusyJob == null && System.currentTimeMillis() - linkedinBusySince > 120_000) linkedinPollBusy = false;
       if (linkedinPollBusy && linkedinBusyJob != null && System.currentTimeMillis() - linkedinBusySince > (linkedinBusyJob.equals(liProgressJob) ? 600_000 : 240_000)) {
         String stuck = linkedinBusyJob;
         if (stuck.equals(liProgressJob)) liFinishWithBatches(stuck, "no progress for 10 minutes; the people read were saved in batches");
@@ -144,7 +146,7 @@ public class MainActivity extends Activity {
         }
       }
       if (!linkedinPollBusy && RelayClient.token(MainActivity.this) != null) {
-        linkedinPollBusy = true;
+        linkedinPollBusy = true; linkedinBusySince = System.currentTimeMillis();
         linkedinPollWorker.execute(() -> {
           try {
             JSONObject response = new JSONObject(RelayClient.request("GET", "/api/devices/linkedin", RelayClient.token(MainActivity.this), null));
@@ -1206,6 +1208,8 @@ public class MainActivity extends Activity {
     cleanLinkedInAttachmentCache(false);
     String id = job.optString("id");
     String op = job.optString("operation");
+    // The server can hand the same job over again (claimed for more than 90 s): it is never run twice.
+    if (!id.isEmpty() && liFinishedJobs.contains(id)) { linkedinBusyJob = null; linkedinPollBusy = false; return; }
     liStopRequested = false; liStopAt = 0; liUploadedPeople = -1; liLastUpload = 0;
     liSentPeople.clear(); liBatchSeq = 0; liLastPeople = null; liPeopleIndex.clear(); liUploadsOk = 0; liUploadsFailed = 0; liQueuedInPage = 0; liUploadError = ""; liUploadBusy = false;
     liCommentsRead = 0; liCommentsTotal = -1; liReactionsRead = 0; liReactionsTotal = -1; liStage = ""; liLastSnapshot = null; liNativeJob = null; liNativeDone = null;
@@ -3307,7 +3311,12 @@ public class MainActivity extends Activity {
   private void finishLinkedInJob(String id, JSONObject result, String error) {
     // Views can only change on the main thread: called from elsewhere, the bars stayed on screen.
     if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) { ui.post(() -> finishLinkedInJob(id, result, error)); return; }
-    if (id != null && !id.isEmpty()) { if (liFinishedJobs.contains(id)) return; liFinishedJobs.add(id); }
+    if (id != null && !id.isEmpty()) {
+      // Already finished (a job handed over twice): never report it again, but always free the queue. Live 4 Dec:
+      // returning here before freeing it left LinkedIn control "busy" for good — no command was picked up any more.
+      if (liFinishedJobs.contains(id)) { if (id.equals(linkedinBusyJob)) linkedinBusyJob = null; if (linkedinBusyJob == null) linkedinPollBusy = false; return; }
+      liFinishedJobs.add(id);
+    }
     // The page must not go on reading for a job that is over (it would scroll for nothing).
     if (linkedinWeb != null && id != null && id.equals(liProgressJob)) linkedinWeb.evaluateJavascript("window.__cmgLiStop=true;", null);
     if (liStopRequested && result != null) { try { result.put("stoppedByUser", true); if ("ok".equals(result.optString("status"))) result.put("status", "partial"); } catch (Exception ignored) {} }
