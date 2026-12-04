@@ -424,6 +424,9 @@ public class MainActivity extends Activity {
 
   @Override public void onCreate(Bundle state) {
     super.onCreate(state);
+    // Any crash is written down first (shown in the MCP diagnostic), then Android handles it as before.
+    Thread.UncaughtExceptionHandler previousHandler = Thread.getDefaultUncaughtExceptionHandler();
+    if (!(previousHandler instanceof CrashNote)) Thread.setDefaultUncaughtExceptionHandler(new CrashNote(previousHandler));
     getWindow().setStatusBarColor(Color.WHITE);
     getWindow().setNavigationBarColor(Color.WHITE);
     getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
@@ -796,7 +799,7 @@ public class MainActivity extends Activity {
           + "\n\nDemandes de transcription : " + prettyJson(prefs.getString("progress", "null"))
           + "\n\nTâches LinkedIn : " + prettyJson(prefs.getString("linkedinAssistantHistory", "[]"))
           + "\n\nMétadonnées MCP : " + prettyJson(prefs.getString("mcpDebugHistory", "[]"));
-      showMcpDiagnostic(localizedMcpDiagnosticTitle(), linkedInHistoryText(prefs) + "\n\n" + report);
+      showMcpDiagnostic(localizedMcpDiagnosticTitle(), crashNotesText(prefs) + "\n\n" + linkedInHistoryText(prefs) + "\n\n" + report);
     });
     h.addView(diagnostics, new LinearLayout.LayoutParams(-1, -2));
     clearHistory = withIcon(flat(t("delete_selected", 0), RED), UiIcons.Kind.TRASH, RED);
@@ -1141,6 +1144,22 @@ public class MainActivity extends Activity {
     });
     linkedinWeb.setWebViewClient(new WebViewClient() {
       @Override public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) { markLinkedInNav(url); }
+      /**
+       * Live 4 Dec 23:35: the app closed by itself during a 221-comment read. When the page's renderer dies
+       * (out of memory) and this is not handled, Android closes the whole app. Now: the running job ends with a
+       * clear error, the crash is kept for the diagnostic, and the screen is rebuilt with a fresh LinkedIn page.
+       */
+      @Override public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+        boolean crashed = android.os.Build.VERSION.SDK_INT >= 26 && detail != null && detail.didCrash();
+        String why = crashed ? "the LinkedIn page crashed" : "Android stopped the LinkedIn page (memory)";
+        noteCrash("LinkedIn page renderer gone: " + why);
+        String job = linkedinBusyJob;
+        if (job != null) finishLinkedInJob(job, null, why + " during the read; nothing was lost on LinkedIn. Try again (fewer comments at once if it repeats).");
+        if (view == linkedinWeb) linkedinWeb = null;
+        try { if (view.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) view.getParent()).removeView(view); view.destroy(); } catch (Exception ignored) {}
+        ui.postDelayed(() -> { try { recreate(); } catch (Exception ignored) {} }, 1500);
+        return true;
+      }
       @Override public void onPageFinished(WebView view, String url) { markLinkedInNav(url); if (url != null && url.startsWith("https://www.linkedin.com/")) ui.postDelayed(() -> dismissLinkedInAppPrompt(), 600); }
     });
     // Native buttons provide accessible touch targets instead of relying on tiny web icons.
@@ -3133,7 +3152,7 @@ public class MainActivity extends Activity {
           for (JSONObject card : byUrl.get(en.getKey())) card.put("imageDataUrl", "data:image/jpeg;base64," + b64);
         }
         pool.shutdownNow();
-      } catch (Exception e) { android.util.Log.w("CamMicGoLinkedIn", "Reader thumbnails", e); }
+      } catch (Throwable e) { android.util.Log.w("CamMicGoLinkedIn", "Reader thumbnails", e); }
       // Every person read is saved in batches first; the final answer may then shed people to fit the relay
       // limit (the server merges the batches back), keeping the ones that have a thumbnail.
       if (id.equals(liProgressJob)) try {
@@ -3449,8 +3468,8 @@ public class MainActivity extends Activity {
           if (reportUrl.startsWith("https://")) ui.post(() -> liSaveReportUrl(id, reportUrl, reportFile));
           if (attempt > 0) { String note = "Résultat envoyé à la tentative " + (attempt + 1) + " (avant : " + lastFailure + ")"; ui.post(() -> linkedinLastPollError = note); }
           return;
-        } catch (Exception e) {
-          int size = result == null ? 0 : result.toString().length();
+        } catch (Throwable e) {
+          int size = 0; try { size = result == null ? 0 : result.toString().length(); } catch (Throwable ignored) {}
           lastFailure = e.getMessage() + " (" + size + " caractères)";
           android.util.Log.w("CamMicGoLinkedIn", "Relay result failed", e);
           String shown = "Envoi du résultat " + id + " refusé : " + lastFailure;
@@ -4544,6 +4563,40 @@ public class MainActivity extends Activity {
     catch (Exception e) { return raw; }
   }
 
+  private final class CrashNote implements Thread.UncaughtExceptionHandler {
+    private final Thread.UncaughtExceptionHandler next;
+    CrashNote(Thread.UncaughtExceptionHandler next) { this.next = next; }
+    @Override public void uncaughtException(Thread t, Throwable e) {
+      java.io.StringWriter w = new java.io.StringWriter(); e.printStackTrace(new java.io.PrintWriter(w));
+      String st = w.toString();
+      noteCrash("App crash (" + t.getName() + "): " + (st.length() > 1300 ? st.substring(0, 1300) : st));
+      if (next != null) next.uncaughtException(t, e);
+    }
+  }
+
+  /** Crashes and page losses, kept on the phone (last 5) and shown first in the MCP diagnostic. */
+  private void noteCrash(String what) {
+    try {
+      SharedPreferences prefs = RelayClient.prefs(this);
+      JSONArray list = new JSONArray(prefs.getString("crashNotes", "[]"));
+      JSONArray out = new JSONArray();
+      for (int i = Math.max(0, list.length() - 4); i < list.length(); i++) out.put(list.get(i));
+      out.put(new JSONObject().put("at", System.currentTimeMillis()).put("what", what.length() > 1500 ? what.substring(0, 1500) : what).put("version", appVersion()));
+      prefs.edit().putString("crashNotes", out.toString()).commit();
+    } catch (Throwable ignored) {}
+  }
+
+  private String crashNotesText(SharedPreferences prefs) {
+    StringBuilder b = new StringBuilder(fr() ? "Plantages récents" : "Recent crashes");
+    try {
+      JSONArray list = new JSONArray(prefs.getString("crashNotes", "[]"));
+      if (list.length() == 0) b.append(fr() ? "\n(aucun)" : "\n(none)");
+      java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("dd/MM HH:mm:ss", java.util.Locale.FRANCE);
+      for (int i = list.length() - 1; i >= 0; i--) { JSONObject e = list.optJSONObject(i); if (e != null) b.append("\n• ").append(f.format(new Date(e.optLong("at")))).append(" · ").append(e.optString("version")).append("\n   ").append(e.optString("what")); }
+    } catch (Exception ignored) {}
+    return b.toString();
+  }
+
   /** LinkedIn requests, newest first, one readable line each (time, request, state, error). */
   private String linkedInHistoryText(SharedPreferences prefs) {
     StringBuilder b = new StringBuilder(fr() ? "Historique des demandes LinkedIn" : "LinkedIn request history");
@@ -4585,7 +4638,7 @@ public class MainActivity extends Activity {
         .setMessage(fr ? "Les demandes LinkedIn, les métadonnées MCP et la dernière erreur affichées ici seront effacées de ce téléphone. Les rapports et les tâches en cours ne sont pas touchés." : "LinkedIn requests, MCP metadata and the last error shown here are removed from this phone. Reports and running tasks are not affected.")
         .setPositiveButton(fr ? "Effacer" : "Clear", (x, y) -> {
           SharedPreferences prefs = RelayClient.prefs(this);
-          prefs.edit().putString("linkedinAssistantHistory", "[]").putString("mcpDebugHistory", "[]").apply();
+          prefs.edit().putString("linkedinAssistantHistory", "[]").putString("mcpDebugHistory", "[]").putString("crashNotes", "[]").apply();
           linkedinLastPollError = "";
           historySelected.clear(); historyShown = null;
           if (historyList != null) refreshHistory(prefs);
