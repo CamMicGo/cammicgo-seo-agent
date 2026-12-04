@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var VERSION = '2026.12.04-5';
+  var VERSION = '2026.12.04-6';
   if (window.__cmgLi && window.__cmgLi.version === VERSION) return;
 
   var env = { noLayout: !!window.__cmgLiNoLayout, delayScale: window.__cmgLiDelayScale == null ? 1 : window.__cmgLiDelayScale };
@@ -575,6 +575,21 @@
       await sleep(step || 300);
     }
   }
+  /**
+   * Makes LinkedIn load the next comments: the last comment is brought to the bottom of the screen, and every
+   * scrolling ancestor is scrolled. Live 15:00: the page scrolls inside <main>, not the window, so scrolling the
+   * window loaded nothing (17 + 19 comments read of 218).
+   */
+  function scrollToLoad(scope) {
+    var bl = commentBlocks(scope), last = bl.length ? bl[bl.length - 1].outer : null;
+    try { if (last && last.scrollIntoView) last.scrollIntoView({ block: 'end' }); } catch (x) { /* detached */ }
+    for (var p = scope && scope.parentElement; p && p !== document.documentElement; p = p.parentElement) {
+      if (env.noLayout) break;
+      if (p.scrollHeight > p.clientHeight + 30 && /auto|scroll/.test(window.getComputedStyle(p).overflowY)) p.scrollTop += Math.max(300, Math.round(p.clientHeight * 0.9));
+    }
+    scrollers(scope).forEach(function (el) { el.scrollTop = el.scrollHeight; });
+    try { var se = document.scrollingElement; if (se) se.scrollTop += Math.round((window.innerHeight || 800) * 0.9); window.scrollBy(0, Math.round((window.innerHeight || 800) * 0.9)); } catch (x) { /* no layout */ }
+  }
   function scrollers(root) {
     return (root && root.nodeType === 1 ? [root].concat(qsa(root, '*')) : qsa(root || document, '*')).filter(function (e) {
       if (env.noLayout) return false;
@@ -1060,7 +1075,8 @@
     qsa(root, 'span,div,p,li,a,button,[role=button]').forEach(function (e) {
       if (out.length >= 25 || !vis(e)) return;
       var t = (txt(e) || '').replace(/\s+/g, ' ').trim();
-      if (!t || t.length > 50 || !HINT.test(t) || seen[t] || arr(e.children).some(function (ch) { return (txt(ch) || '').replace(/\s+/g, ' ').trim() === t; })) return;
+      if ((!t || !HINT.test(t)) && HINT.test(label(e)) && label(e).length <= 50) t = 'aria: ' + label(e).replace(/\s+/g, ' ').trim();
+      if (!t || t.length > 56 || !HINT.test(t) || seen[t] || arr(e.children).some(function (ch) { return (txt(ch) || '').replace(/\s+/g, ' ').trim() === t; })) return;
       seen[t] = 1;
       var c = e.closest('button,a,[role=button],[role=link],[tabindex]');
       out.push({ text: t, tag: e.tagName.toLowerCase(), clickable: c ? c.tagName.toLowerCase() + (attr(c, 'role') ? '[' + attr(c, 'role') + ']' : '') + (attr(c, 'tabindex') ? '[tabindex]' : '') : null, loader: LOAD_MORE_RX.test(t) });
@@ -1108,10 +1124,7 @@
       targets = loaders;
       if (ft && !loaders.length) { focusDone = true; break; }
       if (!targets.length && expected != null && nBefore >= expected) break;
-      if (!targets.length) {
-        scrollers(scope).forEach(function (s) { s.scrollTop = s.scrollHeight; });
-        if (scope === document.body || !scope.closest('[role=dialog],[aria-modal=true],dialog[open]')) try { window.scrollBy(0, Math.round((window.innerHeight || 800) * 0.8)); } catch (x) { /* no layout */ }
-      }
+      if (!targets.length) scrollToLoad(scope);
       await waitFor(function () { invalidate(); return readCommentsNow(scope).some(function(c){return !collected[c.key];}); }, targets.length ? 5000 : 3000, 500);
       var n = capture();
       if (targetId && markReplyTarget(scope, targetId)) break;
@@ -1133,7 +1146,7 @@
         if (ex) { extra++; done.add(ex); if (safeClick(clickable(ex), 'expand_comments')) { clicks++; stable = 0; last = n; await waitFor(function () { invalidate(); return readCommentsNow(scope).some(function (c) { return !collected[c.key]; }); }, 5000, 500); capture(); continue; } }
       }
       // Without LinkedIn's counter the end cannot be checked: the list (often loaded by scrolling) gets more tries.
-      if (n === last && !targets.length) { if (++stable >= (expected != null && n < expected ? 6 : expected == null ? 4 : 2)) break; } else stable = 0;
+      if (n === last && !targets.length) { if (++stable >= (expected != null && n < expected ? 6 : expected == null ? 6 : 2)) break; } else stable = 0;
       last = n;
     }
     capture();
@@ -1184,12 +1197,22 @@
     var wantAuthor = o.expectedAuthor || o.author || '';
     post.authorCheck = { expected: wantAuthor || null, found: post.author || null, match: wantAuthor ? nameMatches(post.author, wantAuthor) : null, contextActor: post.contextActor || null };
     if (wantAuthor && !post.authorCheck.match) return { status: 'author_mismatch', post: post, comments: [], complete: false, partial: true, note: 'The post found here is by ' + (post.author || 'an unknown author') + ', not ' + wantAuthor + ': no comment was read. Open the right post (or give its exact link) and try again.', candidates: findPosts().posts.slice(0, 5).map(function (p) { var e = extractPost(p); return { author: e.author, contextActor: e.contextActor || null, text: e.text.slice(0, 140), postUrl: e.postUrl }; }), diagnostics: { page: pageState() } };
+    if (post.commentCount == null && onPostPageNow()) {
+      // Live: the comment counter is not inside the post card on the mobile post page.
+      var CCP = /^(?:[\d\s.,]+[kK]?\s*[•·]\s*)?(\d[\d\s.,]*\s*[kK]?)\s*(?:commentaires?|comments?|comentarios?|coment[aá]rios?|kommentare?|commenti)\b(?:\s*[•·].*)?$/i;
+      var hitP = qsa(document, 'span,div,li,p,a,button,[aria-label]').filter(function (e) {
+        if (isChrome(e) || inCommentBlock(e, document)) return false;
+        var t = (txt(e) || '').replace(/\s+/g, ' ').trim(), l = label(e).replace(/\s+/g, ' ').trim();
+        return (t.length < 60 && CCP.test(t)) || (l.length < 60 && CCP.test(l));
+      }).sort(function (x, y) { return txt(x).length - txt(y).length; })[0];
+      if (hitP) { var mP = (txt(hitP) || '').replace(/\s+/g, ' ').trim().match(CCP) || label(hitP).replace(/\s+/g, ' ').trim().match(CCP); if (mP) post.commentCount = parseCount(mP[1]); }
+    }
     var focus = o.threadCommentId || o.threadAuthor ? { id: o.threadCommentId || '', author: o.threadAuthor || '' } : null;
     var opened = 'already_open';
     scope = widenForComments(scope);
     // Mobile post pages draw the comments only once the page is scrolled to them; clicking "Commenter" there
     // opens the writing box instead (seen live: 0 comment, page of 1 821 characters). Scroll first.
-    var nudge = function () { try { window.scrollBy(0, Math.round((window.innerHeight || 800) * 0.9)); } catch (x) { /* no layout */ } scrollers(scope).forEach(function (el) { el.scrollTop = el.scrollHeight; }); };
+    var nudge = function () { scrollToLoad(scope); };
     if (!commentBlocks(scope).length && (post.commentCount == null || post.commentCount > 0)) {
       var s0 = s;
       await waitFor(function () { nudge(); invalidate(); scope = widenForComments(s0.scope); return commentBlocks(scope).length; }, onPostPageNow() ? 7000 : 2500, 500);
