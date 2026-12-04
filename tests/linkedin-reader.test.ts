@@ -733,7 +733,7 @@ test('fixture (live, 4 Dec): comments drawn only after scrolling, counter split 
   assert.equal(w.document.querySelectorAll('article.cm').length,0,'no comment before scrolling');
   const r=await li.readComments({postUrl:MENSCH});
   assert.equal(r.status,'ok',JSON.stringify(r.diagnostics));
-  assert.equal(r.readerVersion,'2026.12.04-6');
+  assert.equal(r.readerVersion,'2026.12.04-7');
   assert.equal(r.scope,'urn');
   assert.equal(r.post.author,'Arthur Mensch','the post, not a comment carrying the post id');
   assert.match(r.post.text,/annonce/);
@@ -762,7 +762,7 @@ test('fixture (live layout, 4 Dec): comment text wrapped in a role=button and co
   assert.match(html,/role="button" tabindex="0" class="cm-body"/);
   const {w,li}=page('',MENSCH,{html});
   const r=await li.readComments({postUrl:MENSCH});
-  assert.equal(r.readerVersion,'2026.12.04-6');
+  assert.equal(r.readerVersion,'2026.12.04-7');
   assert.equal(r.retrieved,14,JSON.stringify(r.badTexts));
   for(const c of r.comments)assert.match(c.text,/fixture\)/,`${c.author}: ${c.text}`);
   assert.equal(r.comments.find((c:Li)=>c.author==='Thierry Fautier').reactionCount,12);
@@ -778,7 +778,7 @@ test('fixture (live, 13:25): "Suivre" not in texts, load-more drawn as plain tex
   assert.match(html,/<div onclick="openReplies/);
   const {w,li}=page('',MENSCH,{html});
   const r=await li.readComments({postUrl:MENSCH});
-  assert.equal(r.readerVersion,'2026.12.04-6');
+  assert.equal(r.readerVersion,'2026.12.04-7');
   assert.ok(r.comments.every((c:Li)=>!/Suivre/.test(c.text)),JSON.stringify(r.comments.map((c:Li)=>c.text)));
   const th=r.comments.find((c:Li)=>c.author==='Thierry Fautier');
   assert.equal(th.repliesRead,8);
@@ -801,7 +801,7 @@ test('fixture (live, 14:14): "Les plus pertinents" shows a few comments; after s
   const {w,li}=page('',MENSCH,{html:html2});
   assert.equal(w.document.querySelectorAll('article.cm').length,2);
   const r=await li.readComments({postUrl:MENSCH});
-  assert.equal(r.readerVersion,'2026.12.04-6');
+  assert.equal(r.readerVersion,'2026.12.04-7');
   assert.deepEqual(plain(r.post.commentPasses.map((p:Li)=>p.sort)),['relevant','recent']);
   assert.equal(r.retrieved,14,JSON.stringify({passes:r.post.commentPasses,afterSort:r.afterSort}));
   assert.equal(r.comments.find((c:Li)=>c.author==='Thierry Fautier').repliesRead,8);
@@ -817,9 +817,53 @@ test('fixture (live, 15:00): comments loaded 10 by 10 when the last one is scrol
    HTMLElement.prototype.scrollIntoView=function(o){if(this.classList&&this.classList.contains('cm')&&o&&o.block==='end'&&this===document.querySelector('#list article:last-child')&&shown<30){var h='';for(var i=shown+1;i<=shown+10;i++)h+=CARD.split('p0/').join('p'+i+'/').replace('Personne 0','Personne '+i).replace('Titre 0','Titre '+i).replace('numéro 0','numéro '+i).replace('753420000000002000','75342000000000'+(2000+i));shown+=10;document.getElementById('list').insertAdjacentHTML('beforeend',h);}};</script></body></html>`;
   const {w,li}=page('',MENSCH,{html});
   const r=await li.readComments({postUrl:MENSCH});
-  assert.equal(r.readerVersion,'2026.12.04-6');
+  assert.equal(r.readerVersion,'2026.12.04-7');
   assert.equal(r.post.commentCount,30,'counter read outside the post card');
   assert.equal(r.retrieved,30,JSON.stringify({dom:w.document.querySelectorAll("article.cm").length,a:r.comments.map((c:Li)=>c.author+"|"+c.commentId)}));
   assert.equal(r.complete,true);
   noForbiddenClicks(w);
+});
+
+// Live 15:30 (reader -6): « Voir 9 autres réponses » clicked under Thierry Fautier, 1 reply read, thread called complete.
+const thread9=(onclick:string)=>{
+  const extra=`function nine(){var h='';for(var i=1;i<=9;i++)h+=reply(100+i,'later-'+i,'Plus Tard '+i,'Réponse tardive '+i+' (fixture).');return h;}\n${onclick}\n`;
+  return fixture('post-thread-fr.html')
+    .replace("{r:12,rc:8,after:'<ul class=\"replies\" id=\"th-replies\"></ul><button id=\"th-open\" onclick=\"openReplies(this)\"><span>Afficher</span><div>les réponses</div></button>'}",
+      "{r:12,after:'<ul class=\"replies\" id=\"th-replies\">'+reply(11,'martin-prins','Martin Prins','Semi-conductors? (fixture)')+'</ul><button id=\"th-nine\" onclick=\"loadNine(this)\">Voir 9 autres réponses</button>'}")
+    .replace('var C=document.getElementById','\n'+extra+'var C=document.getElementById');
+};
+test('fixture (live, 15:30): replies arriving slowly after « Voir 9 autres réponses » are all read; the announced count is kept', async ()=>{
+  const html=thread9("function loadNine(b){b.remove();setTimeout(function(){document.getElementById('th-replies').insertAdjacentHTML('beforeend',nine());},180);}");
+  assert.match(html,/Voir 9 autres réponses/);
+  const {w,li}=page('',MENSCH,{html});
+  const r=await li.readComments({postUrl:MENSCH,threadAuthor:'Thierry Fautier'});
+  assert.equal(r.readerVersion,'2026.12.04-7');
+  assert.equal(r.thread.repliesRead,10,JSON.stringify(r.clickTraces));
+  assert.equal(r.thread.declaredAtLeast,10,'1 shown + 9 announced');
+  assert.equal(r.thread.complete,null,'exact total not shown by LinkedIn: never called complete');
+  assert.notEqual(r.checks.threadsComplete,true);
+  assert.equal(r.complete,false);
+  assert.ok(r.clickTraces.some((t:Li)=>/9 autres/.test(t.label)&&t.newComments===9));
+  noForbiddenClicks(w);
+});
+test('fixture (live, 15:30): a reply view replacing the list (parent gone) keeps the replies under Thierry Fautier', async ()=>{
+  const html=thread9("function loadNine(b){setTimeout(function(){var c=document.getElementById('comments');c.innerHTML='<div>Réponses</div><ul>'+nine()+'</ul>';},120);}");
+  const {li}=page('',MENSCH,{html});
+  const r=await li.readComments({postUrl:MENSCH,threadAuthor:'Thierry Fautier'});
+  assert.equal(r.thread.comment.author,'Thierry Fautier');
+  assert.equal(r.thread.repliesRead,10,JSON.stringify(r.clickTraces));
+  assert.ok(r.thread.replies.filter((c:Li)=>c.adoptedParent).length>=9);
+  assert.ok(r.thread.replies.every((c:Li)=>c.parentAuthor==='Thierry Fautier'));
+});
+test('fixture (live, 15:30): replies that never come → thread incomplete with "at least 10", never complete', async ()=>{
+  const html=thread9("function loadNine(b){b.remove();}");
+  const {li}=page('',MENSCH,{html});
+  const r=await li.readComments({postUrl:MENSCH,threadAuthor:'Thierry Fautier'});
+  assert.equal(r.thread.repliesRead,1);
+  assert.equal(r.thread.declaredAtLeast,10);
+  assert.equal(r.thread.complete,false);
+  assert.equal(r.checks.threadsComplete,false);
+  assert.equal(r.checks.countMatches,false);
+  assert.match(r.thread.note,/at least 10/);
+  assert.equal(r.complete,false);
 });
