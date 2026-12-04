@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var VERSION = '2026.12.04-10';
+  var VERSION = '2026.12.04-11';
   if (window.__cmgLi && window.__cmgLi.version === VERSION) return;
 
   var env = { noLayout: !!window.__cmgLiNoLayout, delayScale: window.__cmgLiDelayScale == null ? 1 : window.__cmgLiDelayScale };
@@ -732,9 +732,12 @@
         w.replace(/"?(numComments|commentsCount|totalComments)"?\s*[:=]\s*"?(\d{1,7})/g, function (_, k, v) { found.push(parseInt(v, 10)); return _; });
       });
     });
+    if (window.__cmgLiTap && window.__cmgLiTap.totals) found = found.concat(window.__cmgLiTap.totals);
+    texts.forEach(function (t) { t.replace(/"(\d[\d\s.,\u00a0\u202f]{0,9})\s*(commentaires?|comments?)"/gi, function (_, v) { var n = parseCount(v); if (n != null) found.push(n); return _; }); });
     if (!found.length) return { value: null, candidates: [] };
     var count = {}; found.forEach(function (n) { count[n] = (count[n] || 0) + 1; });
-    var best = Object.keys(count).map(Number).sort(function (a, b) { return count[b] - count[a] || b - a; })[0];
+    // The post's total is at least every count seen near it (a thread's "10 comments" is never the post total).
+    var best = Math.max.apply(null, Object.keys(count).map(Number));
     return { value: best, candidates: Object.keys(count).slice(0, 8).map(function (k) { return k + '×' + count[k]; }) };
   }
   /**
@@ -1244,7 +1247,14 @@
       var muts = 0;
       if (clicked) muts = await settle(clicked);
       else await waitFor(function () { invalidate(); return readCommentsNow(scope).some(function(c){return !collected[c.key];}); }, 3000, 500);
+      // A page of comments requested by the scroll (or a click) can take many seconds (answers of 7 MB seen
+      // live): wait for it to arrive and be drawn before deciding anything.
+      var TP = window.__cmgLiTap, wasBusy = false;
+      var busy = function () { return TP && (TP.pending > 0 || Date.now() - TP.lastDone < 2500); };
+      if (busy()) { wasBusy = true; await waitFor(function () { return !busy(); }, 45000, 500); await sleep(1500); }
       var n = capture();
+      // The total can arrive with LinkedIn's answers: use it as soon as it is known.
+      if (expected == null && TP && TP.totals && TP.totals.length) expected = Math.max.apply(null, TP.totals);
       if (ctx) {
         // New comments read without a parent after a reply control of this comment: its replies.
         var parentGone = !ctx.block.isConnected;
@@ -1276,7 +1286,7 @@
         if (ex) { extra++; done.add(ex); if (safeClick(clickable(ex), 'expand_comments')) { clicks++; stable = 0; last = n; await waitFor(function () { invalidate(); return readCommentsNow(scope).some(function (c) { return !collected[c.key]; }); }, 5000, 500); capture(); continue; } }
       }
       // Without LinkedIn's counter the end cannot be checked: the list (often loaded by scrolling) gets more tries.
-      if (n === last && !targets.length) { if (++stable >= (expected != null && n < expected ? 6 : expected == null ? 6 : 2)) break; } else stable = 0;
+      if (n === last && !targets.length && !wasBusy) { if (++stable >= (expected != null && n < expected ? 8 : expected == null ? 8 : 2)) break; } else stable = 0;
       last = n;
     }
     capture();
@@ -1432,6 +1442,7 @@
         sorted = 'both';
       } else passes.push({ sort: first === 'recent' ? 'relevant' : 'recent', skipped: sw || 'no_switch' });
     }
+    if (post.commentCount == null) { var dcLate = dataCommentCount(o.postUrl || post.postUrl); if (dcLate.value != null) { post.commentCount = dcLate.value; post.commentCountSource = 'linkedin_answer'; dataCount = dcLate; } }
     var every = Object.keys(all).map(function (k) { return all[k]; });
     // Each thread is checked against its own total ("8 réponses"), not only the post's counter.
     every.forEach(function (c) {
@@ -1509,7 +1520,7 @@
     // fix targets what LinkedIn really shows.
     if (!complete) {
       var TT = window.__cmgLiTap;
-      res.api = { requests: TT ? TT.seenQ.slice(-30) : [], answers: TT ? TT.bodies : [], dataCount: dataCount || dataCommentCount(o.postUrl || post.postUrl) };
+      res.api = { requests: TT ? TT.seenQ.slice(-30) : [], answers: TT ? TT.bodies.slice(0, 8) : [], commentPages: TT ? TT.pages : 0, pending: TT ? TT.pending : 0, visibility: document.visibilityState, dataCount: dataCount || dataCommentCount(o.postUrl || post.postUrl) };
     }
     if (!complete) res.loaderHints = loaderHints(scope.closest('[role=dialog],[aria-modal=true],dialog[open]') || document.body);
     if (!complete) res.unclickedControls = controls(scope.closest('[role=dialog],[aria-modal=true],dialog[open]') || document.body).filter(function (e) { var t = (ownText(e) || label(e) || '').trim(); return t.length < 60 && /r[eé]ponse|repl|respuesta|antwort|commentaire|comment|more|plus|previous|pr[eé]c[eé]dent/i.test(t) && !/^(r[eé]pondre|reply|responder|antworten|commenter|comment)$/i.test(t) && !isOverflow(e); }).slice(0, 12).map(function (e) { return (ownText(e) || label(e)).trim().slice(0, 60); });
@@ -1725,13 +1736,21 @@
     var T = window.__cmgLiTap;
     if (T) return T;
     T = window.__cmgLiTap = { reactions: null, fetch: window.fetch && window.fetch.bind(window) };
-    T.seen = []; T.seenQ = []; T.bodies = []; T.texts = [];
+    T.seen = []; T.seenQ = []; T.bodies = []; T.texts = []; T.pending = 0; T.lastDone = 0; T.pages = 0; T.totals = [];
+    // LinkedIn's new pages load comments with server requests (pagers.feed.pagedComments, comments.fetchReplies):
+    // the reader waits for them instead of calling the list finished while a page of comments is on its way.
+    var COMMENT_REQ = /pagedComments|fetchReplies|comments?[A-Z.]|sdui\.feed\.update\.comments/i;
+    T.isComment = function (u) { return COMMENT_REQ.test(String(u || '')); };
+    T.start = function (u) { if (T.isComment(u)) T.pending++; };
+    T.end = function (u) { if (T.isComment(u)) { T.pending = Math.max(0, T.pending - 1); T.lastDone = Date.now(); if (/pagedComments/i.test(String(u))) T.pages++; } };
     var API_HINT = /comment|social|graphql|feed\/updates|reaction|updatesV2|voyagerFeed/i;
     // What LinkedIn answered to its own comment / social requests: counters and the shape of the data.
     T.note = function (url, text) {
       try {
         if (!text || typeof text !== 'string' || T.bodies.length >= 14) return;
         var nc = []; text.replace(/"(numComments|commentsCount|totalComments|numCommentsAndReplies)"\s*:\s*(\d+)/g, function (_, k, v) { if (nc.length < 6) nc.push(k + '=' + v); return _; });
+        // A whole string "221 commentaires" (accessibility text of the counter) in LinkedIn's answer.
+        text.replace(/"(\d[\d\s.,\u00a0\u202f]{0,9})\s*(commentaires?|comments?|comentarios?|kommentare?|commenti)"/gi, function (_, v) { var n = parseCount(v); if (n != null && T.totals.length < 20) T.totals.push(n); if (nc.length < 6) nc.push('text=' + v.trim()); return _; });
         var types = {}; text.replace(/"\$type"\s*:\s*"([^"]{3,120})"/g, function (_, t) { var k = t.split('.').slice(-1)[0]; types[k] = (types[k] || 0) + 1; return _; });
         T.bodies.push({ u: String(url).replace(/^https:\/\/www\.linkedin\.com/, '').slice(0, 220), n: text.length, counters: nc, types: Object.keys(types).sort(function (a, b) { return types[b] - types[a]; }).slice(0, 10).map(function (k) { return k + ':' + types[k]; }) });
         if (T.texts.length < 6) T.texts.push(text.slice(0, 600000));
@@ -1754,8 +1773,15 @@
           if (src && typeof src.forEach === 'function') src.forEach(function (v, k) { h[k] = v; }); else if (src) Object.keys(src).forEach(function (k) { h[k] = src[k]; });
           keep(url, (init && init.method) || (input && input.method), h);
         } catch (e) { /* never break the page */ }
+        var u0 = '';
+        try { u0 = typeof input === 'string' ? input : (input && input.url) || ''; T.start(u0); } catch (e) { /* ignore */ }
         var pr = T.fetch.apply(window, arguments);
-        try { var u0 = typeof input === 'string' ? input : (input && input.url) || ''; if (API_HINT.test(u0)) pr.then(function (r) { try { r.clone().text().then(function (t) { T.note(u0, t); }, function () {}); } catch (e) { /* body used */ } }, function () {}); } catch (e) { /* ignore */ }
+        try {
+          pr.then(function (r) {
+            if (!API_HINT.test(u0)) { T.end(u0); return; }
+            try { r.clone().text().then(function (t) { T.note(u0, t); T.end(u0); }, function () { T.end(u0); }); } catch (e) { T.end(u0); }
+          }, function () { T.end(u0); });
+        } catch (e) { /* ignore */ }
         return pr;
       };
     }
@@ -1769,7 +1795,8 @@
           if (this.__cmg) {
             keep(this.__cmg.u, this.__cmg.m, this.__cmg.h);
             var self = this, u1 = String(this.__cmg.u || '');
-            if (API_HINT.test(u1)) this.addEventListener('load', function () { try { if (!self.responseType || self.responseType === 'text') T.note(u1, self.responseText); } catch (e) { /* ignore */ } });
+            T.start(u1);
+            this.addEventListener('loadend', function () { try { if (API_HINT.test(u1) && (!self.responseType || self.responseType === 'text')) T.note(u1, self.responseText); } catch (e) { /* ignore */ } T.end(u1); });
           }
         } catch (e) { /* page first */ }
         return send.apply(this, arguments);
