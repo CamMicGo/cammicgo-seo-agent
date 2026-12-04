@@ -733,7 +733,7 @@ test('fixture (live, 4 Dec): comments drawn only after scrolling, counter split 
   assert.equal(w.document.querySelectorAll('article.cm').length,0,'no comment before scrolling');
   const r=await li.readComments({postUrl:MENSCH});
   assert.equal(r.status,'ok',JSON.stringify(r.diagnostics));
-  assert.equal(r.readerVersion,'2026.12.04-4');
+  assert.equal(r.readerVersion,'2026.12.04-5');
   assert.equal(r.scope,'urn');
   assert.equal(r.post.author,'Arthur Mensch','the post, not a comment carrying the post id');
   assert.match(r.post.text,/annonce/);
@@ -762,7 +762,7 @@ test('fixture (live layout, 4 Dec): comment text wrapped in a role=button and co
   assert.match(html,/role="button" tabindex="0" class="cm-body"/);
   const {w,li}=page('',MENSCH,{html});
   const r=await li.readComments({postUrl:MENSCH});
-  assert.equal(r.readerVersion,'2026.12.04-4');
+  assert.equal(r.readerVersion,'2026.12.04-5');
   assert.equal(r.retrieved,14,JSON.stringify(r.badTexts));
   for(const c of r.comments)assert.match(c.text,/fixture\)/,`${c.author}: ${c.text}`);
   assert.equal(r.comments.find((c:Li)=>c.author==='Thierry Fautier').reactionCount,12);
@@ -778,12 +778,33 @@ test('fixture (live, 13:25): "Suivre" not in texts, load-more drawn as plain tex
   assert.match(html,/<div onclick="openReplies/);
   const {w,li}=page('',MENSCH,{html});
   const r=await li.readComments({postUrl:MENSCH});
-  assert.equal(r.readerVersion,'2026.12.04-4');
+  assert.equal(r.readerVersion,'2026.12.04-5');
   assert.ok(r.comments.every((c:Li)=>!/Suivre/.test(c.text)),JSON.stringify(r.comments.map((c:Li)=>c.text)));
   const th=r.comments.find((c:Li)=>c.author==='Thierry Fautier');
   assert.equal(th.repliesRead,8);
   assert.equal(th.replyCount,8);
   assert.equal(r.retrieved,14);
+  assert.equal(r.complete,true);
+  noForbiddenClicks(w);
+});
+
+test('fixture (live, 14:14): "Les plus pertinents" shows a few comments; after switching to "Les plus récents" the new list is drawn outside the post card only once scrolled — all read', async ()=>{
+  const html=fixture('post-thread-fr.html')
+    .replace('<section class="comments" id="comments"></section>','<div><button id="sort" onclick="openSort()">Les plus pertinents</button></div><section class="comments" id="comments"></section>')
+    .replace('</main>','</main><div id="sortmenu" hidden><div role="option" onclick="toRecent()">Les plus récents</div></div><div id="outside"></div>')
+    .replace("var C=document.getElementById('comments');\nC.innerHTML=","function openSort(){document.getElementById('sortmenu').hidden=false;}\nfunction toRecent(){document.getElementById('sortmenu').hidden=true;document.getElementById('comments').remove();document.getElementById('sort').textContent='Les plus récents';window.scrollBy=function(){if(window.__recent)return;window.__recent=1;var s=document.createElement('section');s.id='comments';s.className='comments';s.innerHTML=__all;document.getElementById('outside').appendChild(s);C=s;};}\nvar C=document.getElementById('comments');var __all=")
+    .replace("+'<button id=\"more-comments\" onclick=\"moreComments(this)\">","+'<button id=\"more-comments\" onclick=\"moreComments(this)\">");
+  // Relevant view: two comments, no load-more; the recent view gets the full list (with its load-more controls).
+  const relevant=`;C.innerHTML=card(1,'thierry-fautier','Thierry Fautier','Media technology consultant','Commentaire de Thierry Fautier (fixture) : plusieurs phrases sur le modèle annoncé.',{r:12})+card(2,'camille-roux','Camille Roux','Data scientist','Deuxième commentaire (fixture).',{r:3});`;
+  const html2=html.replace("\nfunction moreComments(b)",relevant+"\nfunction moreComments(b)");
+  assert.match(html2,/var __all=card\(1/);
+  const {w,li}=page('',MENSCH,{html:html2});
+  assert.equal(w.document.querySelectorAll('article.cm').length,2);
+  const r=await li.readComments({postUrl:MENSCH});
+  assert.equal(r.readerVersion,'2026.12.04-5');
+  assert.deepEqual(plain(r.post.commentPasses.map((p:Li)=>p.sort)),['relevant','recent']);
+  assert.equal(r.retrieved,14,JSON.stringify({passes:r.post.commentPasses,afterSort:r.afterSort}));
+  assert.equal(r.comments.find((c:Li)=>c.author==='Thierry Fautier').repliesRead,8);
   assert.equal(r.complete,true);
   noForbiddenClicks(w);
 });
