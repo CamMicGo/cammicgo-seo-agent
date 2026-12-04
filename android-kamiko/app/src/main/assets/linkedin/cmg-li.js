@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var VERSION = '2026.12.04-11';
+  var VERSION = '2026.12.04-12';
   if (window.__cmgLi && window.__cmgLi.version === VERSION) return;
 
   var env = { noLayout: !!window.__cmgLiNoLayout, delayScale: window.__cmgLiDelayScale == null ? 1 : window.__cmgLiDelayScale };
@@ -1443,6 +1443,21 @@
       } else passes.push({ sort: first === 'recent' ? 'relevant' : 'recent', skipped: sw || 'no_switch' });
     }
     if (post.commentCount == null) { var dcLate = dataCommentCount(o.postUrl || post.postUrl); if (dcLate.value != null) { post.commentCount = dcLate.value; post.commentCountSource = 'linkedin_answer'; dataCount = dcLate; } }
+    // LinkedIn's data service: every comment and reply, also when the page is hidden; merged with what the page
+    // showed (same comment id), the page's version (with photo) wins.
+    var apiC = null;
+    try {
+      var pidNum = (String(o.postUrl || post.postUrl || location.href).match(/(?:activity|ugcPost|share)(?::|%3A|-)(\d{8,22})/i) || [])[1];
+      if (!o.targetCommentId) apiC = await apiReadComments(pidNum, progress);
+    } catch (x) { apiC = { used: false, error: String(x && x.message || x).slice(0, 80) }; }
+    if (apiC && apiC.used) {
+      var byNum = {}; Object.keys(all).forEach(function (k) { var c = all[k], m = String(c.commentId || '').match(/(\d{12,22})\)?$/); if (m) byNum[m[1]] = k; });
+      var keyOfNum = {};
+      apiC.comments.forEach(function (c) { var m = c.commentId.match(/(\d{12,22})\)$/), num = m && m[1]; if (num && byNum[num]) { keyOfNum[num] = byNum[num]; return; } var k = c.commentId; all[k] = Object.assign({ key: k, depth: c.isReply ? 1 : 0 }, c); if (num) keyOfNum[num] = k; });
+      // Parent keys for replies read from the service.
+      Object.keys(all).forEach(function (k) { var c = all[k]; if (c.source === 'api' && c.parentId) { var pm = c.parentId.match(/(\d{12,22})\)$/); var pk = pm && keyOfNum[pm[1]]; if (pk) { c.parentKey = pk; c.parentAuthor = all[pk] && all[pk].author || null; } } });
+      if (post.commentCount == null && apiC.total != null) { post.commentCount = apiC.total; post.commentCountSource = 'linkedin_api'; }
+    }
     var every = Object.keys(all).map(function (k) { return all[k]; });
     // Each thread is checked against its own total ("8 réponses"), not only the post's counter.
     every.forEach(function (c) {
@@ -1518,9 +1533,11 @@
     };
     // Comments still missing: list the reply / load-more controls left on the page (labels only) so the next
     // fix targets what LinkedIn really shows.
+    res.commentSource = apiC && apiC.used ? 'linkedin_api+page' : 'page';
+    res.api = { service: apiC ? { used: !!apiC.used, read: apiC.comments ? apiC.comments.length : 0, total: apiC.total, probes: apiC.probes, reason: apiC.reason || apiC.error } : null };
     if (!complete) {
       var TT = window.__cmgLiTap;
-      res.api = { requests: TT ? TT.seenQ.slice(-30) : [], answers: TT ? TT.bodies.slice(0, 8) : [], commentPages: TT ? TT.pages : 0, pending: TT ? TT.pending : 0, visibility: document.visibilityState, dataCount: dataCount || dataCommentCount(o.postUrl || post.postUrl) };
+      res.api = { service: res.api.service, requests: TT ? TT.seenQ.slice(-30) : [], answers: TT ? TT.bodies.slice(0, 8) : [], commentPages: TT ? TT.pages : 0, pending: TT ? TT.pending : 0, visibility: document.visibilityState, dataCount: dataCount || dataCommentCount(o.postUrl || post.postUrl) };
     }
     if (!complete) res.loaderHints = loaderHints(scope.closest('[role=dialog],[aria-modal=true],dialog[open]') || document.body);
     if (!complete) res.unclickedControls = controls(scope.closest('[role=dialog],[aria-modal=true],dialog[open]') || document.body).filter(function (e) { var t = (ownText(e) || label(e) || '').trim(); return t.length < 60 && /r[eé]ponse|repl|respuesta|antwort|commentaire|comment|more|plus|previous|pr[eé]c[eé]dent/i.test(t) && !/^(r[eé]pondre|reply|responder|antworten|commenter|comment)$/i.test(t) && !isOverflow(e); }).slice(0, 12).map(function (e) { return (ownText(e) || label(e)).trim().slice(0, 60); });
@@ -1852,6 +1869,105 @@
     });
     return out;
   }
+
+  // ---------------------------------------------------------------- comments through LinkedIn's data service
+  /**
+   * The comment list straight from LinkedIn's data service (the one the reaction fast read already uses), page by
+   * page. It works while the page is hidden: live, the app was in the background (visibility "hidden") and LinkedIn's
+   * page loaded no further comment (its next pages only come when the end of the list is on screen).
+   * Several known addresses are tried; what each answers is kept in the diagnostics.
+   */
+  function apiText(v) {
+    if (v == null) return '';
+    if (typeof v === 'string') return v;
+    if (typeof v === 'object') return apiText(v.text != null ? v.text : (v.values && v.values[0] ? v.values[0].value : (v.attributedText || v.accessibilityText || '')));
+    return '';
+  }
+  function apiCommentsOf(json, postId) {
+    var inc = (json && (json.included || (json.data && json.data.included))) || [];
+    var byUrn = {};
+    inc.forEach(function (o) { if (o && (o.entityUrn || o.urn || o.$id)) byUrn[o.entityUrn || o.urn || o.$id] = o; });
+    var out = [], total = null, seen = {};
+    var walk = function (o, depth) {
+      if (!o || typeof o !== 'object' || depth > 8) return;
+      if (Array.isArray(o)) { o.forEach(function (x) { walk(x, depth + 1); }); return; }
+      var t = String(o.$type || '');
+      ['numComments', 'totalComments'].forEach(function (k) { if (typeof o[k] === 'number' && (total == null || o[k] > total)) total = o[k]; });
+      if (/Comment$/.test(t) || (o.commentary && (o.commenter || o.commenterForDashConversion))) {
+        var text = apiText(o.commentary) || apiText(o.commentV2) || apiText(o.comment);
+        var who = o.commenter || o.commenterForDashConversion || {};
+        if (typeof who === 'string') who = byUrn[who] || {};
+        var name = apiText(who.title) || apiText(who.name), url = who.navigationUrl || (who.actor && who.actor.navigationUrl) || '';
+        var mini = who.miniProfile || (who['*miniProfile'] && byUrn[who['*miniProfile']]) || (o['*commenter'] && byUrn[o['*commenter']]);
+        if ((!name || !url) && mini) { name = name || ((mini.firstName || '') + ' ' + (mini.lastName || '')).trim(); if (!url && mini.publicIdentifier) url = 'https://www.linkedin.com/in/' + mini.publicIdentifier + '/'; }
+        var urn = String(o.entityUrn || o.urn || '');
+        var ids = urn.match(/(\d{12,22})/g) || [];
+        var own = ids.filter(function (x) { return x !== postId; });
+        // The comment's own id comes first in its urn; a reply's urn may also hold its parent's id after it.
+        var cid = own.length ? own[0] : null;
+        var parentUrn = String(o.parentCommentUrn || o['*parentComment'] || o.parentComment || '');
+        var pid = (parentUrn.match(/(\d{12,22})/g) || []).filter(function (x) { return x !== postId; }).pop() || (own.length > 1 ? own[1] : null);
+        if (text && cid && name && !seen[cid] && (seen[cid] = 1)) out.push({
+          commentId: 'urn:li:comment:(activity:' + postId + ',' + cid + ')',
+          parentId: pid ? 'urn:li:comment:(activity:' + postId + ',' + pid + ')' : null,
+          author: cleanName(name), authorProfileUrl: url ? profileUrl(url) : null,
+          authorHeadline: apiText(who.subtitle) || (mini && mini.occupation) || null,
+          text: text, isReply: !!pid, source: 'api',
+        });
+      }
+      Object.keys(o).forEach(function (k) { if (o[k] && typeof o[k] === 'object') walk(o[k], depth + 1); });
+    };
+    walk(json, 0);
+    return { comments: out, total: total };
+  }
+  async function apiReadComments(postId, progress) {
+    var probes = [], got = {}, total = null;
+    if (!postId) return { used: false, probes: probes };
+    var T = window.__cmgLiTap, F = (T && T.fetch) || window.fetch.bind(window);
+    var csrf = (document.cookie.match(/JSESSIONID="?([^";]+)/) || [])[1];
+    if (!csrf) return { used: false, reason: 'no_session', probes: probes };
+    var H = { 'csrf-token': csrf, accept: 'application/vnd.linkedin.normalized+json+2.1', 'x-restli-protocol-version': '2.0.0' };
+    var act = 'urn:li:activity:' + postId, e = encodeURIComponent;
+    var bases = [
+      '/voyager/api/feed/comments?count=50&q=comments&sortOrder=REVERSE_CHRONOLOGICAL&updateId=activity:' + postId + '&start=',
+      '/voyager/api/voyagerSocialDashComments?count=50&numReplies=50&q=comments&sortOrder=REVERSE_CHRONOLOGICAL&socialDetailUrn=' + e('urn:li:fsd_socialDetail:(' + act + ',' + act + ',urn:li:highlightedReply:-)') + '&start=',
+      '/voyager/api/voyagerSocialDashComments?count=50&numReplies=50&q=comments&sortOrder=REVERSE_CHRONOLOGICAL&updateUrn=' + e('urn:li:fsd_update:(' + act + ',MAIN_FEED,EMPTY,DEFAULT,false)') + '&start=',
+    ];
+    var get = async function (u) {
+      try {
+        var r = await Promise.race([F(u, { method: 'GET', headers: H, credentials: 'include' }), sleep(20000).then(function () { throw new Error('timeout'); })]);
+        var ct = (r.headers && r.headers.get && r.headers.get('content-type')) || '';
+        var body = r.ok && /json/i.test(ct) ? await r.json() : null;
+        var err = !r.ok ? (await r.text().catch(function () { return ''; })).slice(0, 200) : '';
+        return { status: r.status, json: body, err: err };
+      } catch (x) { return { status: 0, json: null, err: String(x && x.message || x).slice(0, 80) }; }
+    };
+    for (var b = 0; b < bases.length; b++) {
+      var first = await get(bases[b] + '0');
+      var parsed = first.json ? apiCommentsOf(first.json, postId) : { comments: [], total: null };
+      var types = {};
+      if (first.json) JSON.stringify(first.json).replace(/"\$type":"([^"]+)"/g, function (_, t) { var k = t.split('.').slice(-1)[0]; types[k] = (types[k] || 0) + 1; return _; });
+      probes.push({ url: bases[b].split('?')[0], status: first.status, read: parsed.comments.length, total: parsed.total, types: Object.keys(types).slice(0, 8), error: first.err || undefined });
+      if (!parsed.comments.length) continue;
+      if (parsed.total != null) total = parsed.total;
+      parsed.comments.forEach(function (c) { got[c.commentId] = c; });
+      // Next pages (50 at a time), 2–4 s apart, until LinkedIn has nothing more or the total is reached.
+      for (var start = 50, pages = 1; pages < 40; start += 50, pages++) {
+        if (stopRequested() || (total != null && Object.keys(got).length >= total)) break;
+        await sleep(2000 + Math.floor(Math.random() * 2000));
+        var nx = await get(bases[b] + start);
+        var pp = nx.json ? apiCommentsOf(nx.json, postId) : { comments: [] };
+        var fresh = pp.comments.filter(function (c) { return !got[c.commentId]; });
+        fresh.forEach(function (c) { got[c.commentId] = c; });
+        if (progress) progress({ stage: 'comments_api', commentsVisible: Object.keys(got).length, commentsExpected: total, beat: pages });
+        if (!fresh.length) break;
+      }
+      break;
+    }
+    var list = Object.keys(got).map(function (k) { return got[k]; });
+    return { used: list.length > 0, comments: list, total: total, probes: probes };
+  }
+
   function apiDay() {
     var d = new Date().toISOString().slice(0, 10), v = null;
     try { v = JSON.parse(localStorage.getItem('cmgLiApiDay') || 'null'); } catch (e) { /* off */ }
