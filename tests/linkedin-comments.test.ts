@@ -95,3 +95,14 @@ test('report (live 20:13): 29 comments of 221 with no completeness known is neve
   assert.match(html,/at most about 3 000 people/);
   assert.doesNotMatch(html,/<span class="stp complete">/);
 });
+
+test('report: reposts and each reaction type against LinkedIn totals from the page data', async ()=>{
+  const {reportPayload,reportHtml}=await import('../lib/linkedin-reactions.ts');
+  const B='https://seo.cammicgo.com';
+  const people=[...Array.from({length:20},(_,i)=>({name:'L'+i,profileUrl:'https://www.linkedin.com/in/l'+i+'/',reaction:'like'})),...Array.from({length:3},(_,i)=>({name:'C'+i,profileUrl:'https://www.linkedin.com/in/c'+i+'/',reaction:'celebrate'}))];
+  const p=reportPayload({status:'ok',uiLang:'fr',post:{author:'Arthur Mensch',repostCount:57,reactionTypeCounts:{like:40,celebrate:3}},reactions:{people,expectedTotal:43,complete:false}},B)!;
+  const html=reportHtml(p,B);
+  assert.match(html,/<b>57<\/b><span>Republications<\/span>/);
+  assert.match(html,/J’aime 20 \/ 40 \(50 %\)/);
+  assert.match(html,/Bravo 3 \/ 3 \(100 %\)/);
+});
