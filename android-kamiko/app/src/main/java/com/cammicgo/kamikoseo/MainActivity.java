@@ -1699,24 +1699,39 @@ public class MainActivity extends Activity {
     String ck = CookieManager.getInstance().getCookie("https://www.linkedin.com/");
     java.util.regex.Matcher jm = ck == null ? null : java.util.regex.Pattern.compile("JSESSIONID=\"?([^\";]+)").matcher(ck);
     if (jm == null || !jm.find()) { r.put("nativeComments", new JSONObject().put("used", false).put("reason", "no_session")); return; }
-    h.put("csrf-token", jm.group(1)).put("Accept", "application/vnd.linkedin.normalized+json+2.1").put("x-restli-protocol-version", "2.0.0").put("x-li-lang", "fr_FR");
-    String act = "urn:li:activity:" + postId;
+    // Same headers as the reaction fast read that works (live 5 Dec: with x-restli-protocol-version 2.0.0 and
+    // x-li-lang every comment address answered 400); the restli 2.0 header is only tried as a second variant.
+    h.put("csrf-token", jm.group(1)).put("Accept", "application/vnd.linkedin.normalized+json+2.1");
+    JSONObject h2 = new JSONObject(h.toString()).put("x-restli-protocol-version", "2.0.0");
+    String act = "urn:li:activity:" + postId, ea = java.net.URLEncoder.encode(act, "UTF-8");
     String sd = java.net.URLEncoder.encode("urn:li:fsd_socialDetail:(" + act + "," + act + ",urn:li:highlightedReply:-)", "UTF-8");
-    String[] bases = {
-      "https://www.linkedin.com/voyager/api/voyagerSocialDashComments?decorationId=com.linkedin.voyager.dash.deco.social.CommentsV2-31&count=50&numReplies=20&q=comments&socialDetailUrn=" + sd + "&sortOrder=REVERSE_CHRONOLOGICAL&start=",
-      "https://www.linkedin.com/voyager/api/voyagerSocialDashComments?count=50&numReplies=20&q=comments&socialDetailUrn=" + sd + "&sortOrder=REVERSE_CHRONOLOGICAL&start=",
-      "https://www.linkedin.com/voyager/api/feed/comments?count=50&q=comments&sortOrder=REVERSE_CHRONOLOGICAL&updateId=activity:" + postId + "&start=",
-    };
+    String sdRaw = "urn:li:fsd_socialDetail:(" + ea + "," + ea + ",urn%3Ali%3AhighlightedReply%3A-)";
+    String V = "https://www.linkedin.com/voyager/api/";
+    // Known shapes of LinkedIn's comment list, one request each until one answers with comments.
+    java.util.List<String> bases = new java.util.ArrayList<>();
+    for (String d : new String[]{"", "decorationId=com.linkedin.voyager.dash.deco.social.CommentsV2-35&", "decorationId=com.linkedin.voyager.dash.deco.social.Comment-23&"}) {
+      bases.add(V + "voyagerSocialDashComments?" + d + "count=50&numReplies=20&q=comments&socialDetailUrn=" + sd + "&sortOrder=RELEVANCE&start=");
+      bases.add(V + "voyagerSocialDashComments?" + d + "count=50&numReplies=20&q=comments&socialDetailUrn=" + sdRaw + "&sortOrder=RELEVANCE&start=");
+    }
+    bases.add(V + "feed/comments?count=50&q=comments&sortOrder=RELEVANCE&updateId=activity:" + postId + "&start=");
+    bases.add(V + "feed/comments?count=50&q=comments&sortOrder=RELEVANCE&updateId=" + ea + "&start=");
+    bases.add(V + "feed/comments?count=50&q=comments&sortOrder=RELEVANCE&threadUrn=" + ea + "&start=");
     JSONArray probes = new JSONArray();
     java.util.LinkedHashMap<String, JSONObject> got = new java.util.LinkedHashMap<>();
     long[] total = {-1};
     int pages = 0; String stop = "end";
-    for (String base : bases) {
+    JSONObject hUsed = h;
+    for (int bi = 0; bi < bases.size() * 2; bi++) {
+      String base = bases.get(bi % bases.size());
+      hUsed = bi < bases.size() ? h : h2;
+      if (liStopRequested) break;
+      if (bi > 0) Thread.sleep(700);
+      linkedinBusySince = System.currentTimeMillis();
       String[] info = new String[2];
-      String body = liGetVerbose(base + "0", h, agent, info);
+      String body = liGetVerbose(base + "0", hUsed, agent, info);
       int before = got.size();
       if (body != null) try { liWalkComments(new JSONObject(body), postId, got, total, 0); } catch (Exception e) { info[1] = "parse: " + e.getMessage(); }
-      JSONObject p = new JSONObject().put("url", base.replaceAll("\\?.*", "")).put("status", info[0]).put("read", got.size() - before).put("total", total[0] < 0 ? JSONObject.NULL : total[0]);
+      JSONObject p = new JSONObject().put("url", base.replace("https://www.linkedin.com", "").replaceAll("socialDetailUrn=[^&]*", "socialDetailUrn=…")).put("restli2", hUsed == h2).put("status", info[0]).put("read", got.size() - before).put("total", total[0] < 0 ? JSONObject.NULL : total[0]);
       if (info[1] != null) p.put("error", info[1].length() > 300 ? info[1].substring(0, 300) : info[1]);
       probes.put(p);
       if (got.size() == before) continue;
@@ -1726,7 +1741,7 @@ public class MainActivity extends Activity {
         if (total[0] > 0 && got.size() >= total[0]) break;
         linkedinBusySince = System.currentTimeMillis();
         Thread.sleep(2000 + (long) (Math.random() * 2000));
-        String nb = liGetVerbose(base + start, h, agent, new String[2]);
+        String nb = liGetVerbose(base + start, hUsed, agent, new String[2]);
         if (nb == null) { stop = "http_error"; break; }
         int b2 = got.size();
         try { liWalkComments(new JSONObject(nb), postId, got, total, 0); } catch (Exception e) { stop = "parse"; break; }
