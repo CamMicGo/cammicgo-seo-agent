@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var VERSION = '2026.12.04-8';
+  var VERSION = '2026.12.04-9';
   if (window.__cmgLi && window.__cmgLi.version === VERSION) return;
 
   var env = { noLayout: !!window.__cmgLiNoLayout, delayScale: window.__cmgLiDelayScale == null ? 1 : window.__cmgLiDelayScale };
@@ -216,10 +216,12 @@
   function nameLines(e) {
     return lines(txt(e)).map(function (x) { return x.replace(/^[•·]\s*/, ''); }).filter(function (x) { return x && !BADGE_RX.test(x) && !TIME_RX.test(x) && !/^(view|voir)\s/i.test(x) && !/^(\+\s*)?(follow|suivre|connect|se connecter|message|envoyer un message|pending|en attente|s.abonner)$/i.test(x) && x.length < 150; });
   }
-  function bestImg(scope, href) {
+  function bestImg(scope, href, name) {
     var imgs = qsa(scope, 'img').filter(function (i) { return !isReactionIcon(i); });
     var linked = imgs.filter(function (i) { var a = i.closest('a'); return a && profileUrl(a.href || attr(a, 'href')) === href; });
-    var pick = linked[0] || imgs.find(function (i) { return /profile|ghost|dms\/image|media\.licdn/.test(attr(i, 'src')); }) || null;
+    // Without a photo linked to the profile, only an image named after the person, outside the navigation, the
+    // comments and the "X commented on this" line: never someone else's photo (live: the report showed another one).
+    var pick = linked[0] || (name ? imgs.find(function (i) { return /profile|dms\/image|media\.licdn/.test(attr(i, 'src')) && norm(attr(i, 'alt')).indexOf(norm(name)) >= 0 && !isChrome(i) && !inCommentBlock(i, scope) && !inContextHeader(i, scope); }) : null) || null;
     if (!pick) return '';
     var src = pick.currentSrc || attr(pick, 'src') || '';
     return /^data:/.test(src) || /ghost-person|ghost_person/.test(src) ? '' : src;
@@ -234,7 +236,8 @@
     if (!name) { var img = qsa(scope, 'img').find(function (x) { return !isReactionIcon(x) && /\S/.test(attr(x, 'alt')); }); if (img) name = cleanName(attr(img, 'alt')); }
     var badge = /\s*[•·]?\s*(auteur|author|autor|autore|verfasser)$/i;
     var isAuthorBadge = badge.test(name);
-    return { name: cleanName(name.replace(badge, '')), profileUrl: href, photoUrl: bestImg(scope, href), authorBadge: isAuthorBadge };
+    var clean = cleanName(name.replace(badge, ''));
+    return { name: clean, profileUrl: href, photoUrl: bestImg(scope, href, clean), authorBadge: isAuthorBadge };
   }
 
   // ---------------------------------------------------------------- URNs and post URLs
@@ -588,6 +591,7 @@
       if (p.scrollHeight > p.clientHeight + 30 && /auto|scroll/.test(window.getComputedStyle(p).overflowY)) p.scrollTop += Math.max(300, Math.round(p.clientHeight * 0.9));
     }
     scrollers(scope).forEach(function (el) { el.scrollTop = el.scrollHeight; });
+    if (!scope || !scope.isConnected || !commentBlocks(scope).length) scrollers(document.body).forEach(function (el) { el.scrollTop += Math.max(400, Math.round(el.clientHeight * 0.9)); });
     try { var se = document.scrollingElement; if (se) se.scrollTop += Math.round((window.innerHeight || 800) * 0.9); window.scrollBy(0, Math.round((window.innerHeight || 800) * 0.9)); } catch (x) { /* no layout */ }
   }
   function scrollers(root) {
@@ -704,6 +708,26 @@
    * Where the target post lives: a marked post, an open comment panel/sheet (e.g. over search results),
    * the post matching the given URL/keywords/author, or the only post on the page.
    */
+  /** The post's comment total in the data LinkedIn sent to the page (HTML or its own answers), near the post id. */
+  function dataCommentCount(postUrl) {
+    var id = (String(postUrl || location.href).match(/(?:activity|ugcPost|share)(?::|%3A|-)(\d{8,22})/i) || [])[1];
+    var texts = [];
+    try { texts.push(document.documentElement.innerHTML.slice(0, 5000000)); } catch (e) { /* none */ }
+    if (window.__cmgLiTap && window.__cmgLiTap.texts) texts = texts.concat(window.__cmgLiTap.texts);
+    var found = [];
+    texts.forEach(function (t) {
+      var spots = [];
+      if (id) { var at = -1; while ((at = t.indexOf(id, at + 1)) >= 0 && spots.length < 40) spots.push(at); }
+      spots.forEach(function (p) {
+        var w = t.slice(Math.max(0, p - 6000), p + 6000);
+        w.replace(/"?(numComments|commentsCount|totalComments)"?\s*[:=]\s*"?(\d{1,7})/g, function (_, k, v) { found.push(parseInt(v, 10)); return _; });
+      });
+    });
+    if (!found.length) return { value: null, candidates: [] };
+    var count = {}; found.forEach(function (n) { count[n] = (count[n] || 0) + 1; });
+    var best = Object.keys(count).map(Number).sort(function (a, b) { return count[b] - count[a] || b - a; })[0];
+    return { value: best, candidates: Object.keys(count).slice(0, 8).map(function (k) { return k + '×' + count[k]; }) };
+  }
   function onPostPageNow() { return /\/(feed\/update|posts)\//.test(location.pathname); }
   function resolveScope(o) {
     o = o || {};
@@ -1256,6 +1280,7 @@
     return true;
   }
   async function readComments(o, progress) {
+    try { installTap(); } catch (e) { /* no tap */ }  // LinkedIn's own answers: comment total, request shapes
     o = o || {};
     var st = pageState();
     if (st.signedOut) return { status: 'signed_out', comments: [], diagnostics: { page: st } };
@@ -1279,6 +1304,11 @@
         return (t.length < 60 && CCP.test(t)) || (l.length < 60 && CCP.test(l));
       }).sort(function (x, y) { return txt(x).length - txt(y).length; })[0];
       if (hitP) { var mP = (txt(hitP) || '').replace(/\s+/g, ' ').trim().match(CCP) || label(hitP).replace(/\s+/g, ' ').trim().match(CCP); if (mP) post.commentCount = parseCount(mP[1]); }
+    }
+    var dataCount = null;
+    if (post.commentCount == null) {
+      dataCount = dataCommentCount(o.postUrl || post.postUrl);
+      if (dataCount.value != null) { post.commentCount = dataCount.value; post.commentCountSource = 'page_data'; }
     }
     var focus = o.threadCommentId || o.threadAuthor ? { id: o.threadCommentId || '', author: o.threadAuthor || '' } : null;
     var opened = 'already_open';
@@ -1350,7 +1380,7 @@
           }
           return scope.isConnected && commentBlocks(scope).length;
         };
-        if (!scope.isConnected || !commentBlocks(scope).length) await waitFor(function () { if (findList()) return true; nudge(); return false; }, 15000, 500);
+        if (!scope.isConnected || !commentBlocks(scope).length) await waitFor(function () { if (findList()) return true; scrollToLoad(scope); return false; }, 25000, 600);
         afterSort = { url: location.pathname.slice(0, 120), bodyLength: txt(document.body).length, scopeBlocks: scope.isConnected ? commentBlocks(scope).length : -1, documentBlocks: commentBlocks(document).length, replyControls: replyButtons(document).length, dialogs: openDialogs().length };
         var exp2 = await expandComments(scope, rounds, progress, post.commentCount, o.targetCommentId, focus);
         if (o.targetCommentId && markReplyTarget(scope, o.targetCommentId)) return {status:'ok', targetFound:true};
@@ -1437,6 +1467,10 @@
     };
     // Comments still missing: list the reply / load-more controls left on the page (labels only) so the next
     // fix targets what LinkedIn really shows.
+    if (!complete) {
+      var TT = window.__cmgLiTap;
+      res.api = { requests: TT ? TT.seenQ.slice(-30) : [], answers: TT ? TT.bodies : [], dataCount: dataCount || dataCommentCount(o.postUrl || post.postUrl) };
+    }
     if (!complete) res.loaderHints = loaderHints(scope.closest('[role=dialog],[aria-modal=true],dialog[open]') || document.body);
     if (!complete) res.unclickedControls = controls(scope.closest('[role=dialog],[aria-modal=true],dialog[open]') || document.body).filter(function (e) { var t = (ownText(e) || label(e) || '').trim(); return t.length < 60 && /r[eé]ponse|repl|respuesta|antwort|commentaire|comment|more|plus|previous|pr[eé]c[eé]dent/i.test(t) && !/^(r[eé]pondre|reply|responder|antworten|commenter|comment)$/i.test(t) && !isOverflow(e); }).slice(0, 12).map(function (e) { return (ownText(e) || label(e)).trim().slice(0, 60); });
     if (res.status !== 'ok' || o.diagnose) res.diagnostics = { page: pageState(), dom: domShape({ commentBlocks: commentBlocks(scope).length, replyControls: replyButtons(scope).length, documentCommentBlocks: commentBlocks(document).length, postsOnPage: findPosts().posts.length, replySamples: replyButtons(document).slice(0, 3).map(function (r) { var path = []; for (var q = r; q && q !== document.body && path.length < 14; q = q.parentElement) path.push(q.tagName.toLowerCase() + (attr(q, 'role') ? '[' + attr(q, 'role') + ']' : '') + (q === scope ? '*' : '')); return { label: (label(r) || ownText(r)).slice(0, 40), inScope: scope.contains(r), path: path.join('<') }; }) }) };
@@ -1651,8 +1685,20 @@
     var T = window.__cmgLiTap;
     if (T) return T;
     T = window.__cmgLiTap = { reactions: null, fetch: window.fetch && window.fetch.bind(window) };
-    T.seen = [];
+    T.seen = []; T.seenQ = []; T.bodies = []; T.texts = [];
+    var API_HINT = /comment|social|graphql|feed\/updates|reaction|updatesV2|voyagerFeed/i;
+    // What LinkedIn answered to its own comment / social requests: counters and the shape of the data.
+    T.note = function (url, text) {
+      try {
+        if (!text || typeof text !== 'string' || T.bodies.length >= 14) return;
+        var nc = []; text.replace(/"(numComments|commentsCount|totalComments|numCommentsAndReplies)"\s*:\s*(\d+)/g, function (_, k, v) { if (nc.length < 6) nc.push(k + '=' + v); return _; });
+        var types = {}; text.replace(/"\$type"\s*:\s*"([^"]{3,120})"/g, function (_, t) { var k = t.split('.').slice(-1)[0]; types[k] = (types[k] || 0) + 1; return _; });
+        T.bodies.push({ u: String(url).replace(/^https:\/\/www\.linkedin\.com/, '').slice(0, 220), n: text.length, counters: nc, types: Object.keys(types).sort(function (a, b) { return types[b] - types[a]; }).slice(0, 10).map(function (k) { return k + ':' + types[k]; }) });
+        if (T.texts.length < 6) T.texts.push(text.slice(0, 600000));
+      } catch (e) { /* never break the page */ }
+    };
     var keep = function (url, method, headers, body) {
+      try { if (API_HINT.test(url) && T.seenQ.length < 60) { var q = String(method || 'GET').toUpperCase() + ' ' + String(url).replace(/^https:\/\/www\.linkedin\.com/, '').slice(0, 240); if (T.seenQ.indexOf(q) < 0) T.seenQ.push(q); } } catch (e) { /* ignore */ }
       try { var pth = new URL(url, location.href); if (/linkedin\.com$/.test(pth.hostname)) { var k = String(method || 'GET').toUpperCase() + ' ' + pth.pathname.slice(0, 120); if (T.seen.indexOf(k) < 0) { T.seen.push(k); if (T.seen.length > 40) T.seen.shift(); } } } catch (e) { /* ignore */ }
       if (!url || !REACTION_REQ.test(url) || !/[?&(,]start[=:]\d+/.test(url) || !/[?&(,]count[=:]\d+/.test(url)) return;
       if (String(method || 'GET').toUpperCase() !== 'GET') return;
@@ -1668,7 +1714,9 @@
           if (src && typeof src.forEach === 'function') src.forEach(function (v, k) { h[k] = v; }); else if (src) Object.keys(src).forEach(function (k) { h[k] = src[k]; });
           keep(url, (init && init.method) || (input && input.method), h);
         } catch (e) { /* never break the page */ }
-        return T.fetch.apply(window, arguments);
+        var pr = T.fetch.apply(window, arguments);
+        try { var u0 = typeof input === 'string' ? input : (input && input.url) || ''; if (API_HINT.test(u0)) pr.then(function (r) { try { r.clone().text().then(function (t) { T.note(u0, t); }, function () {}); } catch (e) { /* body used */ } }, function () {}); } catch (e) { /* ignore */ }
+        return pr;
       };
     }
     var X = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
@@ -1676,7 +1724,16 @@
       var open = X.open, setH = X.setRequestHeader, send = X.send;
       X.open = function (m, u) { this.__cmg = { m: m, u: u, h: {} }; return open.apply(this, arguments); };
       X.setRequestHeader = function (k, v) { if (this.__cmg) this.__cmg.h[k] = v; return setH.apply(this, arguments); };
-      X.send = function () { try { if (this.__cmg) keep(this.__cmg.u, this.__cmg.m, this.__cmg.h); } catch (e) { /* page first */ } return send.apply(this, arguments); };
+      X.send = function () {
+        try {
+          if (this.__cmg) {
+            keep(this.__cmg.u, this.__cmg.m, this.__cmg.h);
+            var self = this, u1 = String(this.__cmg.u || '');
+            if (API_HINT.test(u1)) this.addEventListener('load', function () { try { if (!self.responseType || self.responseType === 'text') T.note(u1, self.responseText); } catch (e) { /* ignore */ } });
+          }
+        } catch (e) { /* page first */ }
+        return send.apply(this, arguments);
+      };
       X.__cmgTap = true;
     }
     return T;
@@ -1994,7 +2051,15 @@
       stopped: stopRequested(),
       untyped: list.filter(function (p) { return !p.reaction; }).length,
       note: complete ? 'Every reaction counted by LinkedIn was read.' : (expectedTotal == null ? 'LinkedIn shows no total here: completeness cannot be checked.' : 'Read ' + list.length + (anonymous ? ' (+' + anonymous + ' private members)' : '') + ' of ' + expectedTotal + ' reactions; the rest was not loaded by LinkedIn.'),
+      coverage: expectedTotal ? Math.round(list.length * 1000 / expectedTotal) / 10 : null,
     };
+    // LinkedIn serves at most ~3 000 people per list: say so instead of hiding the gap.
+    var capped = fast && (/416/.test(String(fast.reason || '')) || (fast.passes || []).some(function (x) { return /416/.test(String(x.reason || '')); }));
+    if (capped && expectedTotal && list.length < expectedTotal) {
+      res.inaccessible = expectedTotal - list.length;
+      res.limitNote = 'LinkedIn gives at most about 3 000 people per reaction list (HTTP 416 beyond): ' + res.inaccessible + ' reactions are not accessible' + ((fast.passes || []).length > 1 ? ' even with each reaction type read on its own.' : '.');
+      res.note = res.note + ' ' + res.limitNote;
+    }
     if (res.status !== 'ok' || o.diagnose) res.diagnostics = { page: pageState(), dom: domShape({ tabs: tabs.length }), sheet: sheetShape(root) };
     else res.diagnostics = { clicks: clickLog.slice(-25) };
     var fr = personRows(root)[0];

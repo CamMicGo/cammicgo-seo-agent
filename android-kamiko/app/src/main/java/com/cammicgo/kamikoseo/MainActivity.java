@@ -1581,6 +1581,7 @@ public class MainActivity extends Activity {
   private final java.util.HashSet<String> liSentPeople = new java.util.HashSet<>();
   private int liBatchSeq = 0;
   private JSONArray liLastPeople = null;
+  private final JSONArray liHttpErrors = new JSONArray();
   private final java.util.HashMap<String, Integer> liPeopleIndex = new java.util.HashMap<>();
   private final java.util.HashSet<String> liFinishedJobs = new java.util.HashSet<>();
   private JSONObject liLastSnapshot = null;
@@ -1620,7 +1621,9 @@ public class MainActivity extends Activity {
     final String agent = linkedinWeb == null ? "" : linkedinWeb.getSettings().getUserAgentString();
     if (expected > 0) liReactionsTotal = expected;
     new Thread(() -> {
-      String reason = "end"; int pages = 0, added = 0, empty = 0, count = 0;
+      String reason = "end"; int pages = 0, added = 0, empty = 0, count = 0, resumed = 0;
+      synchronized (liHttpErrors) { while (liHttpErrors.length() > 0) liHttpErrors.remove(0); }
+      JSONArray passInfo = new JSONArray();
       long t0 = System.currentTimeMillis();
       String template = given;
       if (probe != null) {
@@ -1646,9 +1649,58 @@ public class MainActivity extends Activity {
       if ("no_api".equals(reason)) { /* nothing to page */ }
       else if (count <= 0 || count > 100 || !template.startsWith("https://www.linkedin.com/") || !template.matches(".*[?&(,]start[=:]\\d+.*")) reason = "no_paging";
       else {
-        for (int start = 0; pages < 400; start += count) {
-          if (!id.equals(liProgressJob)) { reason = "job_ended"; break; }
-          if (liStopRequested) { reason = "stopped"; break; }
+        // LinkedIn serves at most about 3 000 people per list (HTTP 416 beyond, live 4 Dec: 2 994 of 4 889). Each
+        // reaction type is its own list: on a big post every type is read on its own and merged without
+        // duplicates; the "All" list is the fallback when LinkedIn ignores the type filter.
+        String[] rs = {"end"};
+        boolean typed = false; int typedAdded = 0;
+        String postKey = liPostKey(template);
+        JSONObject cache = liLoadReactionCache(postKey);
+        JSONObject doneTypes = cache.optJSONObject("done") == null ? new JSONObject() : cache.optJSONObject("done");
+        JSONArray cached = cache.optJSONArray("people");
+        if (cached != null && cached.length() > 0) { liAddPeople(cached); resumed = cached.length(); }
+        if (expected > 2900) {
+          String[][] types = {{"PRAISE", "celebrate"}, {"APPRECIATION", "support"}, {"EMPATHY", "love"}, {"INTEREST", "insightful"}, {"ENTERTAINMENT", "funny"}, {"LIKE", "like"}};
+          for (String[] t : types) {
+            if (doneTypes.has(t[1])) { try { passInfo.put(new JSONObject().put("type", t[1]).put("pages", 0).put("added", 0).put("reason", "resumed_done")); } catch (Exception ignored) {} typed = true; continue; }
+            int[] pr = liPageList(id, liWithReactionType(template, t[0]), headers, agent, expected, count, rs, t[1], postKey, doneTypes);
+            pages += pr[0]; added += pr[1];
+            try { passInfo.put(new JSONObject().put("type", t[1]).put("pages", pr[0]).put("added", pr[1]).put("reason", rs[0])); } catch (Exception ignored) {}
+            if ("type_filter_unsupported".equals(rs[0]) || (pr[0] == 0 && rs[0].startsWith("http_") && !"http_416".equals(rs[0]))) { typed = false; break; }
+            typedAdded += pr[1];
+            typed = true;
+            if (!"stopped".equals(rs[0]) && !"job_ended".equals(rs[0]) && !"network".equals(rs[0])) { try { doneTypes.put(t[1], rs[0]); } catch (Exception ignored) {} liSaveReactionCache(postKey, doneTypes); }
+            if ("stopped".equals(rs[0]) || "job_ended".equals(rs[0])) break;
+          }
+        }
+        if (typed && typedAdded == 0 && resumed == 0) typed = false;  // the type lists brought nobody: the "All" list instead
+        if (!typed && !"stopped".equals(rs[0]) && !"job_ended".equals(rs[0])) {
+          int[] pr = liPageList(id, template, headers, agent, expected, count, rs, null, postKey, doneTypes);
+          pages += pr[0]; added += pr[1];
+          try { passInfo.put(new JSONObject().put("type", "all").put("pages", pr[0]).put("added", pr[1]).put("reason", rs[0])); } catch (Exception ignored) {}
+        }
+        reason = rs[0];
+      }
+      JSONObject done = new JSONObject();
+      try { done.put("passes", passInfo).put("resumed", resumed); synchronized (liHttpErrors) { if (liHttpErrors.length() > 0) done.put("httpErrors", new JSONArray(liHttpErrors.toString())); } } catch (Exception ignored) {}
+      try { done.put("reason", reason).put("pages", pages).put("added", added).put("total", liLastPeople == null ? 0 : liLastPeople.length()).put("pieceSize", count).put("seconds", (System.currentTimeMillis() - t0) / 1000); } catch (Exception ignored) {}
+      liNativeDone = done;
+      ui.post(() -> {
+        if (linkedinWeb != null) linkedinWeb.evaluateJavascript("window.__cmgLiNativeDone=" + done + ";", null);
+        // If the page stays frozen (user in another app), the app ends the job itself with what it has.
+        ui.postDelayed(() -> liFinishNativeIfStuck(id), 60000);
+      });
+    }, "cammicgo-li-fast").start();
+  }
+
+
+  /** Reads one reaction list page by page (2–4 s apart) until LinkedIn's end or its ~3 000 limit; saves progress for a later resume. */
+  private int[] liPageList(String id, String template, JSONObject headers, String agent, int expected, int count, String[] rs, String expectType, String postKey, JSONObject doneTypes) {
+    int pages = 0, added = 0, empty = 0;
+    rs[0] = "end";
+    for (int start = 0; pages < 320; start += count) {
+          if (!id.equals(liProgressJob)) { rs[0] = "job_ended"; break; }
+          if (liStopRequested) { rs[0] = "stopped"; break; }
           // The end is LinkedIn's empty pages; the expected total only stops a read well past it.
           if (expected > 0 && start >= expected * 1.3 + count * 5) break;
           String url = template.replaceFirst("([?&(,]start[=:])\\d+", "$1" + start);
@@ -1664,7 +1716,18 @@ public class MainActivity extends Activity {
               if (cookie != null) c.setRequestProperty("Cookie", cookie);
               if (!agent.isEmpty()) c.setRequestProperty("User-Agent", agent);
               code = c.getResponseCode();
-              if (code != 200) { c.disconnect(); break; }
+              if (code != 200) {
+                // What LinkedIn answered, to tell its own limit from a fault of the reader (live: HTTP 416 at 3 000).
+                try {
+                  JSONObject er = new JSONObject().put("status", code).put("start", start).put("pagesBefore", pages).put("list", expectType == null ? "all" : expectType)
+                    .put("url", url.replaceAll("csrf[^&]*", "").substring(0, Math.min(url.length(), 400)));
+                  for (String h : new String[]{"content-type", "content-range", "retry-after", "x-li-uuid", "x-restli-error-response", "x-li-responseorigin"}) { String v = c.getHeaderField(h); if (v != null) er.put(h, v.length() > 200 ? v.substring(0, 200) : v); }
+                  java.io.InputStream es = c.getErrorStream();
+                  if (es != null) { byte[] eb = new byte[600]; int en = es.read(eb); if (en > 0) er.put("body", new String(eb, 0, en, "UTF-8")); es.close(); }
+                  synchronized (liHttpErrors) { if (liHttpErrors.length() < 8) liHttpErrors.put(er); }
+                } catch (Exception ignored) {}
+                c.disconnect(); break;
+              }
               String ct = c.getContentType() == null ? "" : c.getContentType();
               if (!ct.contains("json")) { code = -2; c.disconnect(); break; }
               try (java.io.InputStream in = c.getInputStream()) {
@@ -1674,13 +1737,20 @@ public class MainActivity extends Activity {
               }
             } catch (Exception e) { code = -1; if (attempt == 0) try { Thread.sleep(3000); } catch (InterruptedException ie) { break; } }
           }
-          if (body == null) { reason = code == -1 ? "network" : code == -2 ? "not_json" : "http_" + code; break; }
+          if (body == null) { rs[0] = code == -1 ? "network" : code == -2 ? "not_json" : "http_" + code; break; }
           JSONArray got;
-          try { got = liApiPeople(new JSONObject(body)); } catch (Exception e) { reason = "bad_answer"; break; }
+          try { got = liApiPeople(new JSONObject(body)); } catch (Exception e) { rs[0] = "bad_answer"; break; }
+          // First page of a type list: if LinkedIn ignored the type filter, the "All" list is read instead.
+          if (expectType != null && pages == 0 && got.length() > 0) {
+            int other = 0;
+            for (int gi = 0; gi < got.length(); gi++) { JSONObject gp = got.optJSONObject(gi); if (gp != null && gp.has("reaction") && !expectType.equals(gp.optString("reaction"))) other++; }
+            if (other * 2 > got.length()) { rs[0] = "type_filter_unsupported"; break; }
+          }
           int before = liLastPeople == null ? 0 : liLastPeople.length();
           liAddPeople(got);
           int now = liLastPeople == null ? 0 : liLastPeople.length();
           added += now - before; pages++;
+          if (pages % 20 == 0) liSaveReactionCache(postKey, doneTypes);
           final int seen = now, page = pages;
           ui.post(() -> {
             liReactionsRead = Math.max(liReactionsRead, seen); liStage = "reaction_native";
@@ -1688,19 +1758,39 @@ public class MainActivity extends Activity {
             liDrawCounts();
             try { liUploadProgress(id, liLastSnapshot, new JSONObject().put("stage", "reaction_native").put("reactionsRead", seen).put("expectedTotal", expected > 0 ? expected : JSONObject.NULL).put("page", page).put("beat", page)); } catch (Exception ignored) {}
           });
-          if (got.length() == 0) { if (++empty >= 2) { reason = "no_more"; break; } } else empty = 0;
-          try { Thread.sleep(2000 + (long) (Math.random() * 2000)); } catch (InterruptedException ie) { reason = "interrupted"; break; }
+          if (got.length() == 0) { if (++empty >= 2) { rs[0] = "no_more"; break; } } else empty = 0;
+          try { Thread.sleep(2000 + (long) (Math.random() * 2000)); } catch (InterruptedException ie) { rs[0] = "interrupted"; break; }
         }
-      }
-      JSONObject done = new JSONObject();
-      try { done.put("reason", reason).put("pages", pages).put("added", added).put("total", liLastPeople == null ? 0 : liLastPeople.length()).put("pieceSize", count).put("seconds", (System.currentTimeMillis() - t0) / 1000); } catch (Exception ignored) {}
-      liNativeDone = done;
-      ui.post(() -> {
-        if (linkedinWeb != null) linkedinWeb.evaluateJavascript("window.__cmgLiNativeDone=" + done + ";", null);
-        // If the page stays frozen (user in another app), the app ends the job itself with what it has.
-        ui.postDelayed(() -> liFinishNativeIfStuck(id), 60000);
-      });
-    }, "cammicgo-li-fast").start();
+    return new int[]{pages, added};
+  }
+
+  /** "PRAISE" etc. in LinkedIn's reaction list address (replaced or added). */
+  static String liWithReactionType(String url, String type) {
+    if (url.matches(".*[?&]reactionType=[A-Z_]+.*")) return url.replaceFirst("([?&]reactionType=)[A-Z_]+", "$1" + type);
+    return url + "&reactionType=" + type;
+  }
+  static String liPostKey(String url) {
+    java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?:activity|ugcPost|share)(?:%3A|:)(\\d{8,22})").matcher(url == null ? "" : url);
+    return m.find() ? m.group(1) : "";
+  }
+  /** People read on a post, kept 24 h on the phone so a stopped or failed extraction resumes where it was. */
+  private JSONObject liLoadReactionCache(String postKey) {
+    if (postKey.isEmpty()) return new JSONObject();
+    try {
+      java.io.File f = new java.io.File(getCacheDir(), "li-reactions-" + postKey + ".json");
+      if (!f.exists() || System.currentTimeMillis() - f.lastModified() > 24L * 3600_000) return new JSONObject();
+      byte[] b = new byte[(int) Math.min(f.length(), 8_000_000)];
+      try (java.io.FileInputStream in = new java.io.FileInputStream(f)) { int off = 0, n; while (off < b.length && (n = in.read(b, off, b.length - off)) > 0) off += n; }
+      return new JSONObject(new String(b, "UTF-8"));
+    } catch (Exception e) { return new JSONObject(); }
+  }
+  private synchronized void liSaveReactionCache(String postKey, JSONObject doneTypes) {
+    if (postKey.isEmpty() || liLastPeople == null) return;
+    try {
+      JSONObject o = new JSONObject().put("done", doneTypes).put("people", liLastPeople);
+      java.io.File f = new java.io.File(getCacheDir(), "li-reactions-" + postKey + ".json");
+      try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) { out.write(o.toString().getBytes("UTF-8")); }
+    } catch (Exception ignored) {}
   }
 
   private void liFinishNativeIfStuck(String id) {
