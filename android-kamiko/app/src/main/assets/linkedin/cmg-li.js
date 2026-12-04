@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var VERSION = '2026.12.04-7';
+  var VERSION = '2026.12.04-8';
   if (window.__cmgLi && window.__cmgLi.version === VERSION) return;
 
   var env = { noLayout: !!window.__cmgLiNoLayout, delayScale: window.__cmgLiDelayScale == null ? 1 : window.__cmgLiDelayScale };
@@ -1249,8 +1249,10 @@
     var seenEl = [];
     var matches = commentBlocks(scope).filter(function(b) { if (!(sameCommentId(commentIdOf(b), id) && b.reply && vis(b.reply)) || seenEl.indexOf(b.reply) >= 0) return false; seenEl.push(b.reply); return true; });
     if (matches.length !== 1) return false;
-    qsa(document, '[data-cmg-reply-target]').forEach(function(e){ e.removeAttribute('data-cmg-reply-target'); });
+    qsa(document, '[data-cmg-reply-target],[data-cmg-reply-button]').forEach(function(e){ e.removeAttribute('data-cmg-reply-target'); e.removeAttribute('data-cmg-reply-button'); });
     matches[0].block.setAttribute('data-cmg-reply-target', id);
+    // The comment's own Reply control, as the reader recognised it: never a reply of a nested comment.
+    clickable(matches[0].reply).setAttribute('data-cmg-reply-button', id);
     return true;
   }
   async function readComments(o, progress) {
@@ -2135,6 +2137,9 @@
     markTarget: pub(markTarget),
     targetOpen: pub(targetOpen),
     readComments: pub(readComments),
+    // Marks the comment to answer again right before replying: LinkedIn redraws comments and the mark set while
+    // reading can be gone (live 4 Dec: target found, then 0 marked element when the reply started).
+    markReply: function (id) { invalidate(); var s = resolveScope({}); var sc = liveScope(s.scope ? widenForComments(s.scope) : document.body); return markReplyTarget(sc, id) || markReplyTarget(document.body, id); },
     readReactions: pub(readReactions),
     runProgress: runProgress,
     runPoll: runPoll,
