@@ -1659,7 +1659,13 @@ public class MainActivity extends Activity {
     if (o instanceof JSONArray) { JSONArray a = (JSONArray) o; for (int i = 0; i < a.length(); i++) liWalkComments(a.opt(i), postId, out, total, depth + 1); return; }
     if (!(o instanceof JSONObject)) return;
     JSONObject j = (JSONObject) o;
-    for (String k : new String[]{"numComments", "totalComments"}) if (j.has(k) && j.opt(k) instanceof Number) total[0] = Math.max(total[0], j.optLong(k));
+    // The post's own counters travel with LinkedIn's answer (SocialActivityCounts): comments, reposts, reactions.
+    // Only those of this post (its urn in entityUrn/urn), never a comment's own counters.
+    String own0 = j.optString("entityUrn", j.optString("urn", ""));
+    boolean ofPost = own0.contains(postId) && !own0.contains("comment");
+    for (String k : new String[]{"numComments", "totalComments"}) if (j.has(k) && j.opt(k) instanceof Number && (ofPost || own0.isEmpty())) total[0] = Math.max(total[0], j.optLong(k));
+    if (ofPost && j.opt("numShares") instanceof Number) total[1] = Math.max(total[1], j.optLong("numShares"));
+    if (ofPost && j.opt("numLikes") instanceof Number) total[2] = Math.max(total[2], j.optLong("numLikes"));
     String type = j.optString("$type", "");
     Object who = j.opt("commenter");
     if ((type.endsWith("Comment") || j.has("commentary")) && who instanceof JSONObject) {
@@ -1718,7 +1724,7 @@ public class MainActivity extends Activity {
     bases.add(V + "feed/comments?count=50&q=comments&sortOrder=RELEVANCE&threadUrn=" + ea + "&start=");
     JSONArray probes = new JSONArray();
     java.util.LinkedHashMap<String, JSONObject> got = new java.util.LinkedHashMap<>();
-    long[] total = {-1};
+    long[] total = {-1, -1, -1};
     int pages = 0; String stop = "end";
     JSONObject hUsed = h;
     for (int bi = 0; bi < bases.size() * 2; bi++) {
@@ -1753,6 +1759,10 @@ public class MainActivity extends Activity {
     }
     JSONObject nat = new JSONObject().put("used", !got.isEmpty()).put("read", got.size()).put("total", total[0] < 0 ? JSONObject.NULL : total[0]).put("pages", pages).put("stop", stop).put("probes", probes);
     r.put("nativeComments", nat);
+    JSONObject post0 = r.optJSONObject("post");
+    if (post0 != null && total[1] >= 0 && (!post0.has("repostCount") || post0.isNull("repostCount"))) { post0.put("repostCount", total[1]); post0.put("repostCountSource", "linkedin_api"); }
+    if (post0 != null && total[2] > 0 && (!post0.has("reactionCount") || post0.isNull("reactionCount"))) post0.put("reactionCount", total[2]);
+    nat.put("reposts", total[1] < 0 ? JSONObject.NULL : total[1]);
     if (got.isEmpty()) return;
     // Merge: the page's comments stay (with photo); new ones are added; replies get their parent's name.
     JSONArray list = r.optJSONArray("comments"); if (list == null) { list = new JSONArray(); r.put("comments", list); }
