@@ -60,7 +60,39 @@ async function saveReport(userId:string,root:Record<string,unknown>,base:string)
   await sb('/storage/v1/object/'+REPORT_BUCKET+'/'+userId+'/reports/'+id+'.json',{method:'POST',body:JSON.stringify(report)});
   root.reportUrl=base+'/api/linkedin/report/'+userId+'.'+id;
   root.reportFile=reportFileName(report);
+  // One report per post: the earlier reports of the same post (and their photos) are deleted.
+  const pid=postIdOf((post&&post.url)||root.postUrl);
+  if(pid)await deletePostReports(userId,pid,{keep:id}).catch(()=>undefined);
  }catch{/* the Markdown report stays available */}
+}
+/** The post's numeric id in a post URL or URN. */
+export function postIdOf(v:unknown){const m=String(v??'').match(/(?:activity|ugcPost|share)(?::|%3A|-)(\d{8,22})/i);return m?m[1]:'';}
+/**
+ * Deletes every report of one post (except keep) with its photos, and the people batches left by finished or
+ * abandoned extractions of that post (jobIds). Reports are matched by the post id they hold.
+ */
+export async function deletePostReports(userId:string,postId:string,o:{keep?:string;jobIds?:string[]}={}){
+ if(!/^[0-9a-f-]{36}$/i.test(userId)||!/^\d{8,22}$/.test(postId))return {reports:0,batches:0};
+ const files=await sb<Array<{name:string;created_at?:string}>>('/storage/v1/object/list/'+REPORT_BUCKET,{method:'POST',body:JSON.stringify({prefix:userId+'/reports',limit:1000})}).catch(()=>[] as Array<{name:string}>);
+ let reports=0;
+ for(const f of files||[]){
+  const m=f.name.match(/^([0-9a-f-]{36})\.json$/i);
+  if(!m||m[1]===o.keep)continue;
+  const r=await loadReport(userId,m[1]).catch(()=>null);
+  if(!r)continue;
+  const post=(r.post&&typeof r.post==='object'?r.post:{}) as Record<string,unknown>;
+  if(postIdOf(post.url)===postId||postIdOf(post.postUrl)===postId||postIdOf(r.postUrl)===postId){if(await deleteReport(userId,m[1]))reports++;}
+ }
+ const ids=(o.jobIds??[]).filter(x=>/^[0-9a-f-]{36}$/i.test(x));
+ const batches=(files||[]).map(f=>f.name).filter(n=>ids.some(j=>n.startsWith('job-'+j+'-')));
+ for(let i=0;i<batches.length;i+=100)await sb('/storage/v1/object/'+REPORT_BUCKET,{method:'DELETE',body:JSON.stringify({prefixes:batches.slice(i,i+100).map(n=>userId+'/reports/'+n)})}).catch(()=>{});
+ return {reports,batches:batches.length};
+}
+/** Post extractions of one post that are over (done, error, or claimed and silent for an hour). */
+export async function finishedPostJobs(userId:string,postId:string):Promise<string[]>{
+ if(!/^[0-9a-f-]{36}$/i.test(userId)||!/^\d{8,22}$/.test(postId))return [];
+ const rows=await sb<Array<{id:string;status:string;claimed_at:string|null;payload:Record<string,string>|null}>>('/rest/v1/cmg_linkedin_jobs?user_id=eq.'+userId+'&operation=eq.post_comments&select=id,status,claimed_at,payload&order=created_at.desc&limit=200').catch(()=>[]);
+ return rows.filter(r=>postIdOf(r.payload?.postUrl)===postId&&(r.status==='done'||r.status==='error'||(r.status==='claimed'&&(!r.claimed_at||Date.now()-Date.parse(r.claimed_at)>3600_000)))).map(r=>r.id);
 }
 /** Deletes a report and the hosted photos it references (they belong to this user only). */
 export async function deleteReport(userId:string,id:string){
