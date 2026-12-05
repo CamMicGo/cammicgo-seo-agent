@@ -9,7 +9,7 @@ android {
   namespace = "com.cammicgo.kamikoseo"
   compileSdk = 35
   defaultConfig {
-    applicationId = "com.cammicgo.kamikoseo"; minSdk = 26; targetSdk = 35; versionCode = 136; versionName = "0.9.67"
+    applicationId = "com.cammicgo.kamikoseo"; minSdk = 26; targetSdk = 35; versionCode = 137; versionName = "0.9.68"
   }
   compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
   signingConfigs {

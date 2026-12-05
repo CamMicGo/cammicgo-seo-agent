@@ -1733,6 +1733,18 @@ public class MainActivity extends Activity {
         String head = actor[2];
         if (head != null && !head.isEmpty()) c.put("authorHeadline", head);
         c.put("text", text); c.put("isReply", pid != null); c.put("source", "app");
+        // LinkedIn's own count of this comment's replies (its socialDetail), to fetch the missing ones.
+        JSONObject sdj = liRef(j.opt("socialDetail")); if (sdj == null) sdj = liRef(j.opt("*socialDetail"));
+        if (sdj != null) {
+          JSONObject tsc = liRef(sdj.opt("totalSocialActivityCounts")); if (tsc == null) tsc = liRef(sdj.opt("*totalSocialActivityCounts"));
+          long rc = tsc != null && tsc.opt("numComments") instanceof Number ? tsc.optLong("numComments") : -1;
+          JSONObject cm = sdj.optJSONObject("comments"); if (rc < 0 && cm != null && cm.optJSONObject("paging") != null) rc = cm.optJSONObject("paging").optLong("total", -1);
+          if (rc >= 0 && pid == null) c.put("replyCount", rc);
+          if (rc < 0 && pid == null && j.opt("numComments") instanceof Number) c.put("replyCount", j.optLong("numComments"));
+          String th = sdj.optString("threadId", sdj.optString("urn", ""));
+          if (!th.isEmpty() && pid == null) c.put("_thread", th);
+        }
+        c.put("_urn", urn);
         out.put(cid, c);
       }
     }
@@ -1815,7 +1827,51 @@ public class MainActivity extends Activity {
       }
       break;
     }
-    JSONObject nat = new JSONObject().put("used", !got.isEmpty()).put("read", got.size()).put("total", total[0] < 0 ? JSONObject.NULL : total[0]).put("pages", pages).put("stop", stop).put("probes", probes);
+    // Replies: LinkedIn gives a few per comment only; each thread with fewer replies than its count is asked again.
+    JSONArray replyProbes = new JSONArray();
+    int threadsAsked = 0, repliesAdded = 0;
+    if (!got.isEmpty() && !liStopRequested) {
+      java.util.HashMap<String, Integer> have = new java.util.HashMap<>();
+      for (JSONObject c : got.values()) if (c.optBoolean("isReply")) { java.util.List<String> pp = liIds(c.optString("parentId"), postId); if (!pp.isEmpty()) have.merge(pp.get(pp.size() - 1), 1, Integer::sum); }
+      java.util.List<JSONObject> tops = new java.util.ArrayList<>();
+      for (JSONObject c : got.values()) if (!c.optBoolean("isReply") && c.optLong("replyCount", 0) > have.getOrDefault(liIds(c.optString("commentId"), postId).get(0), 0)) tops.add(c);
+      String goodShape = null;
+      for (JSONObject t : tops) {
+        if (liStopRequested || threadsAsked >= 80) break;
+        String cid = liIds(t.optString("commentId"), postId).get(0);
+        String cUrn = "urn:li:comment:(activity:" + postId + "," + cid + ")";
+        String[] shapes = goodShape != null ? new String[]{goodShape} : new String[]{
+          V + "feed/comments?count=50&q=comments&sortOrder=CHRONOLOGICAL&updateId=" + java.net.URLEncoder.encode(cUrn, "UTF-8") + "&start=0",
+          V + "feed/comments?count=50&q=comments&sortOrder=CHRONOLOGICAL&updateId=" + java.net.URLEncoder.encode(t.optString("_thread", cUrn), "UTF-8") + "&start=0",
+          V + "feed/comments?count=50&q=comments&sortOrder=RELEVANCE&updateId=" + ea + "&commentUrn=" + java.net.URLEncoder.encode(cUrn, "UTF-8") + "&start=0",
+        };
+        threadsAsked++;
+        for (String u : shapes) {
+          String uu = goodShape != null ? u.replace("{C}", java.net.URLEncoder.encode(cUrn, "UTF-8")) : u;
+          linkedinBusySince = System.currentTimeMillis();
+          Thread.sleep(1500 + (long) (Math.random() * 1500));
+          String[] inf = new String[2];
+          String rb = liGetVerbose(uu, h, agent, inf);
+          int b3 = got.size();
+          if (rb != null) try { liWalkComments(new JSONObject(rb), postId, got, total, 0); } catch (Exception ignored) {}
+          int add = got.size() - b3;
+          if (replyProbes.length() < 6) replyProbes.put(new JSONObject().put("shape", uu.replace("https://www.linkedin.com", "").replaceAll("urn%3Ali%3A[^&]*", "…")).put("status", inf[0]).put("added", add).put("error", inf[1] == null ? JSONObject.NULL : inf[1].substring(0, Math.min(200, inf[1].length()))));
+          if (add > 0) {
+            repliesAdded += add;
+            if (goodShape == null) goodShape = uu.replace(java.net.URLEncoder.encode(cUrn, "UTF-8"), "{C}");
+            // Replies listed under their comment's thread carry their parent in their urn; fix any without.
+            for (JSONObject c : got.values()) if (c.optString("source").equals("app") && !c.has("parentId") && !c.optString("commentId").equals(t.optString("commentId")) && c.optString("_urn").contains(cid)) { c.put("parentId", t.optString("commentId")); c.put("isReply", true); }
+            break;
+          }
+          if (goodShape != null) break;
+        }
+        if (goodShape == null && threadsAsked >= 3) break;  // no shape works: stop asking
+        final int n = got.size();
+        ui.post(() -> { if (linkedinStopButton != null) linkedinStopButton.setText(I18n.t(this, "li_stop_report") + " · " + n + (fr() ? " commentaires" : " comments")); });
+      }
+    }
+    for (JSONObject c : got.values()) { c.remove("_thread"); c.remove("_urn"); }
+    JSONObject nat = new JSONObject().put("threadsAsked", threadsAsked).put("repliesAdded", repliesAdded).put("replyProbes", replyProbes).put("used", !got.isEmpty()).put("read", got.size()).put("total", total[0] < 0 ? JSONObject.NULL : total[0]).put("pages", pages).put("stop", stop).put("probes", probes);
     r.put("nativeComments", nat);
     JSONObject post0 = r.optJSONObject("post");
     if (post0 != null && total[1] >= 0 && (!post0.has("repostCount") || post0.isNull("repostCount"))) { post0.put("repostCount", total[1]); post0.put("repostCountSource", "linkedin_api"); }

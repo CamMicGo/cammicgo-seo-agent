@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var VERSION = '2026.12.05-15';
+  var VERSION = '2026.12.05-16';
   if (window.__cmgLi && window.__cmgLi.version === VERSION) return;
 
   var env = { noLayout: !!window.__cmgLiNoLayout, delayScale: window.__cmgLiDelayScale == null ? 1 : window.__cmgLiDelayScale };
@@ -506,14 +506,14 @@
     controls(c).concat(qsa(c, 'span,div,li').filter(function (e) { return !e.children.length; })).forEach(function (e) {
       if (inCommentBlock(e, c)) return;
       var k = actionKind(e), s = label(e) + ' ' + ownText(e);
-      if (k === 'reactionCount' && counts.reactions == null) counts.reactions = reactionTotal(e);
+      if (k === 'reactionCount' && counts.reactions == null) { counts.reactions = reactionTotal(e); counts.reactEl = e; }
       if (k === 'commentCount' && counts.comments == null) counts.comments = parseCount((s.match(/(\d[\d\s.,]*\s*[kK]?)\s*(?:comments?|commentaires?|comentarios?|kommentare?)/i) || [])[1] || s);
       if (k === 'repostCount' && counts.reposts == null) counts.reposts = parseCount(s);
     });
     if (counts.reactions == null) {
       // Mobile: reaction icons followed by a bare number.
       var bare = qsa(c, 'span,div,button,a').find(function (e) { return !e.children.length && /^\d[\d\s.,]*$/.test(txt(e)) && !inCommentBlock(e, c) && e.previousElementSibling && qsa(e.previousElementSibling, 'img,svg').concat([e.previousElementSibling]).some(function (i) { return isReactionIcon(i); }); });
-      if (bare) counts.reactions = parseCount(txt(bare));
+      if (bare) { counts.reactions = parseCount(txt(bare)); counts.reactEl = bare; }
     }
     if (counts.comments == null) {
       // Mobile post pages: the counter is plain text split over nested spans ("<span>82</span> commentaires"),
@@ -562,6 +562,24 @@
         if (inside.length >= 2 && txt(q2).replace(/\s+/g, ' ').length < 260) { bar = inside.map(function (x) { return { e: x, t: ownNum(x) }; }); break; }
       }
       if (bar) bar = bar.map(function (x) { return x.e; });
+      // Live 5 Dec 02:15: still not found. Last way, from the element that gave the reaction total: the bare
+      // numbers of the text nodes that follow it in the bar (reactions, comments, reposts), at most 3.
+      if (!bar && counts.reactEl) {
+        var tn = [];
+        for (var q6 = counts.reactEl, d6 = 0; q6 && q6 !== c.parentElement && d6 < 7; q6 = q6.parentElement, d6++) {
+          var w6 = document.createTreeWalker(q6, NodeFilter.SHOW_TEXT, null), nd, list6 = [];
+          while ((nd = w6.nextNode())) { var tt = (nd.nodeValue || '').trim(); if (tt && NUMRX.test(tt) && !inCommentBlock(nd.parentElement, c)) list6.push(nd); }
+          // Only the numbers from the reaction total on.
+          var fromR = list6.filter(function (x) { return counts.reactEl.contains(x) || (counts.reactEl.compareDocumentPosition(x) & 4); });
+          if (fromR.length && parseCount(fromR[0].nodeValue.trim()) !== counts.reactions && !counts.reactEl.contains(fromR[0])) fromR.unshift(null);
+          if (fromR.length >= 3 && txt(q6).replace(/\s+/g, ' ').length < 260) { tn = fromR.slice(0, 3); break; }
+        }
+        if (tn.length === 3) {
+          if (tn[1] && counts.comments == null) { counts.comments = parseCount(tn[1].nodeValue.trim()); counts.commentsBy = 'icon_bar_text'; }
+          if (tn[2] && counts.reposts == null) { counts.reposts = parseCount(tn[2].nodeValue.trim()); counts.repostsBy = 'icon_bar_text'; }
+        }
+        if (!counts.barText) for (var q7 = counts.reactEl, d7 = 0; q7 && d7 < 5; q7 = q7.parentElement, d7++) { var t7 = txt(q7).replace(/\s+/g, ' ').trim(); if (t7.length > 20 || d7 === 4) { counts.barText = (d7 + ':' + t7).slice(0, 200) + ' | ' + skeleton(q7).slice(0, 600); break; } }
+      }
       counts.barText = first ? (function () { for (var q4 = first.parentElement, d4 = 0; q4 && d4 < 4; q4 = q4.parentElement, d4++) if (txt(q4).replace(/\s+/g, ' ').length > 25) return txt(q4).replace(/\s+/g, ' ').slice(0, 160); return null; })() : null;
       if (bar) {
         var kindOf = function (e) { for (var q3 = e, d3 = 0; q3 && q3 !== c && d3 < 4; q3 = q3.parentElement, d3++) { var l = (attr(q3, 'aria-label') || '') + ' ' + (attr(q3, 'title') || ''); if (/republi|repost|partag|share|reshare|compartir|teilen/i.test(l)) return 'reposts'; if (/comment|comentar|kommentar/i.test(l)) return 'comments'; if (/r[ée]action|r[ée]agir|j.aime|like|reaccion|reaktion/i.test(l)) return 'reactions'; } return null; };
