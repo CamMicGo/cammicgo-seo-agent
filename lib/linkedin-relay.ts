@@ -354,10 +354,40 @@ export async function buildJobReport(userId:string,id:string):Promise<{url:strin
  const rows=await sb<Array<{result:unknown}>>('/rest/v1/cmg_linkedin_jobs?id=eq.'+id+'&user_id=eq.'+userId+'&status=eq.done&operation=eq.post_comments&select=result').catch(()=>[]);
  const r=rows[0]?.result;
  if(!r||typeof r!=='object')return undefined;
+ await reuseSavedComments(userId,id,r as Record<string,unknown>).catch(()=>{});
  await hostThumbnails(userId,r);
  await keepDeliveredResult(userId,id,r);
  const u=(r as Record<string,unknown>).reportUrl, f=(r as Record<string,unknown>).reportFile;
  return typeof u==='string'?{url:u,...(typeof f==='string'?{file:f}:{})}:undefined;
+}
+type Obj=Record<string,unknown>;
+const isObj=(v:unknown):v is Obj=>!!v&&typeof v==='object'&&!Array.isArray(v);
+/**
+ * A full extraction (comments + reactions) reads comments through the page only (about 30 on big posts). When a
+ * comment read of the same post from the last 24 hours holds more (the app's own read: 190 of 223 live), the
+ * report uses those comments, says so (commentsFrom), and keeps this extraction's reactions.
+ */
+export async function reuseSavedComments(userId:string,id:string,r:Obj){
+ const cx=r.comments;
+ if(!isObj(cx)||!Array.isArray(cx.comments))return;
+ const postId=postIdOf(r.postUrl??(isObj(r.post)?r.post.postUrl:undefined)??(isObj(cx.post)?cx.post.postUrl:undefined));
+ if(!postId)return;
+ const rows=await sb<Array<{id:string;completed_at:string;result:unknown}>>('/rest/v1/cmg_linkedin_jobs?user_id=eq.'+userId+'&operation=eq.post_comments&status=eq.done&id=neq.'+id+'&completed_at=gt.'+encodeURIComponent(new Date(Date.now()-24*3600_000).toISOString())+'&order=completed_at.desc&limit=20&select=id,completed_at,result');
+ const mine=Number(cx.retrieved??cx.comments.length)||0;
+ let best:{id:string;at:string;res:Obj}|null=null;
+ for(const row of rows){
+  const res=row.result;
+  if(!isObj(res)||!Array.isArray(res.comments)||isObj(res.comments))continue;  // comment reads only
+  if(postIdOf(res.postUrl??(isObj(res.post)?res.post.postUrl:undefined))!==postId)continue;
+  const n=Number(res.retrieved??(res.comments as unknown[]).length)||0;
+  if(n>mine&&(!best||n>(Number(best.res.retrieved)||0)))best={id:row.id,at:row.completed_at,res};
+ }
+ if(!best)return;
+ const b=best.res;
+ for(const k of ['comments','retrieved','readOnPage','topLevel','replies','displayedCount','complete','partial','checks','incompleteReasons','incompleteThreads','note','commentSource','nativeComments'])if(k in b)cx[k]=b[k];
+ cx.commentsFrom={jobId:best.id,completedAt:best.at,note:'Comments from the comment read of this post at '+best.at+' (the app read them directly from LinkedIn); reactions from this extraction.'};
+ const bp=isObj(b.post)?b.post:null;
+ for(const target of [r.post,cx.post])if(isObj(target)&&bp)for(const k of ['commentCount','commentCountSource','repostCount','repostCountSource'])if(target[k]==null&&bp[k]!=null)target[k]=bp[k];
 }
 /** The delivered result (hosted photos, report link) replaces the raw one, so a later check reuses it. */
 export async function keepDeliveredResult(userId:string,id:string,result:unknown){
