@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {sb} from '@/lib/device-relay';
 import {proxyMissingPhotos} from '@/lib/linkedin-photo';
 import {mergeReactionPeople} from '@/lib/linkedin-merge';
+import {dedupePeople} from '@/lib/linkedin-comments';
 import {addReport,cleanAnalysis,decorateReactions,extendGroups,preferHostedPhotos,reportFileName,reportPayload} from '@/lib/linkedin-reactions';
 export type LinkedInOperation='inbox'|'open'|'thread'|'back'|'feed'|'search'|'send'|'company_search'|'network_suggestions'|'invite'|'attach'|'job_search'|'job_details'|'recommended_jobs'|'company_profile'|'company_posts'|'person_profile'|'post_comments'|'comment_post'|'reply_comment'|'react';
 export async function enqueueLinkedIn(userId:string,operation:LinkedInOperation,payload:Record<string,string>={}){
@@ -378,6 +379,7 @@ export async function reuseSavedComments(userId:string,id:string,r:Obj){
  type Light={id:string;completed_at:string;pu:string|null;pp:string|null;cpu:string|null;cr:string|null;rt:string|null;rx:string|null;aph:string|null;caph:string|null};
  const light=await sb<Light[]>('/rest/v1/cmg_linkedin_jobs?user_id=eq.'+userId+'&operation=eq.post_comments&status=eq.done&id=neq.'+id+'&completed_at=gt.'+since+'&order=completed_at.desc&limit=40&select=id,completed_at,pu:result->>postUrl,pp:result->post->>postUrl,cpu:result->comments->post->>postUrl,cr:result->comments->>retrieved,rt:result->>retrieved,rx:result->reactions->>retrieved,aph:result->post->>authorPhotoUrl,caph:result->comments->post->>authorPhotoUrl').catch(()=>[] as Light[]);
  const same=light.filter(x=>postIdOf(x.pu??x.pp??x.cpu)===postId);
+ if(isObj(rx0)&&Array.isArray(rx0.people)&&!same.length){const d=dedupePeople(rx0.people as Obj[]);if(d.length<(rx0.people as Obj[]).length){rx0.duplicatesRemoved=(rx0.people as Obj[]).length-d.length;rx0.people=d;rx0.retrieved=d.length;const by:Record<string,number>={};for(const p of d){const t=String(p.reaction??'');if(t)by[t]=(by[t]||0)+1;}rx0.byType=by;}}
  if(!same.length)return;
  const num=(v:unknown)=>Number(v)||0;
  // Comments
@@ -412,13 +414,16 @@ export async function reuseSavedComments(userId:string,id:string,r:Obj){
    const rows=await sb<Array<{p:unknown}>>('/rest/v1/cmg_linkedin_jobs?id=eq.'+c.id+'&user_id=eq.'+userId+'&select=p:result->reactions->people').catch(()=>[]);
    for(const it of (Array.isArray(rows[0]?.p)?rows[0]!.p as unknown[]:[]))if(isObj(it)){const k=pk(it);if(k!=='name:'&&!seen.has(k)){seen.add(k);people.push(it);}}
   }
-  if(people.length>before){
+  const deduped=dedupePeople(people);
+  const dup=people.length-deduped.length;
+  if(dup>0){people.length=0;people.push(...deduped);rx0.duplicatesRemoved=dup;}
+  if(people.length!==before||dup>0){
    rx0.retrieved=people.length;
    const by:Record<string,number>={};for(const p of people){const t=String(p.reaction??'');if(t)by[t]=(by[t]||0)+1;}
    rx0.byType=by;
-   rx0.mergedFromEarlier=people.length-before;
+   rx0.mergedFromEarlier=Math.max(0,people.length-before+dup);
    const tot=num(rx0.expectedTotal);
-   rx0.note='Read '+people.length+(tot?' of '+tot:'')+' reactions ('+(people.length-before)+' kept from earlier reads of this post in the last 24 h).';
+   rx0.note='Read '+people.length+(tot?' of '+tot:'')+' reactions, each person once'+(dup?' ('+dup+' duplicates removed)':'')+'.';
   }
  }
  // The author's photo
