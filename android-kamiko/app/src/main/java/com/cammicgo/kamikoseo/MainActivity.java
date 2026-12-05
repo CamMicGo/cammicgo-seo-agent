@@ -1654,38 +1654,86 @@ public class MainActivity extends Activity {
   }
 
   /** Every comment found in one answer of LinkedIn's data service (normalized or not), and the highest total seen. */
+  /** included objects of the answer being read, by urn (old format: commenter -> miniProfile urn). */
+  private static final java.util.HashMap<String, JSONObject> liIncluded = new java.util.HashMap<>();
+
+  private static void liIndexIncluded(JSONObject root) {
+    liIncluded.clear();
+    JSONArray inc = root.optJSONArray("included");
+    if (inc == null && root.optJSONObject("data") != null) inc = root.optJSONObject("data").optJSONArray("included");
+    if (inc != null) for (int i = 0; i < inc.length(); i++) { JSONObject x = inc.optJSONObject(i); if (x == null) continue; String u = x.optString("entityUrn", x.optString("urn", x.optString("$id", ""))); if (!u.isEmpty()) liIncluded.put(u, x); }
+  }
+
+  private static JSONObject liRef(Object v) {
+    if (v instanceof JSONObject) return (JSONObject) v;
+    if (v instanceof String) return liIncluded.get((String) v);
+    return null;
+  }
+
+  /** Name, profile link and headline of an actor, new format (title/navigationUrl) or old (MemberActor -> miniProfile). */
+  private static String[] liActor(JSONObject j) {
+    JSONObject w = liRef(j.opt("commenter"));
+    if (w == null) w = liRef(j.opt("*commenter"));
+    if (w == null) w = liRef(j.opt("commenterForDashConversion"));
+    if (w == null) return null;
+    String name = liCmtText(w.opt("title")), url = w.optString("navigationUrl", ""), head = liCmtText(w.opt("subtitle"));
+    if (name.isEmpty()) {
+      JSONObject inner = null;
+      java.util.Iterator<String> it = w.keys();
+      while (it.hasNext()) { String k = it.next(); if (k.endsWith("MemberActor") || k.endsWith("CompanyActor") || k.endsWith("InfluencerActor")) inner = w.optJSONObject(k); }
+      if (inner == null) inner = w;
+      JSONObject mp = liRef(inner.opt("miniProfile")); if (mp == null) mp = liRef(inner.opt("*miniProfile"));
+      JSONObject mc = liRef(inner.opt("miniCompany")); if (mc == null) mc = liRef(inner.opt("*miniCompany"));
+      if (mp != null) {
+        name = (mp.optString("firstName", "") + " " + mp.optString("lastName", "")).trim();
+        if (!mp.optString("publicIdentifier", "").isEmpty()) url = "https://www.linkedin.com/in/" + mp.optString("publicIdentifier") + "/";
+        head = mp.optString("occupation", "");
+      } else if (mc != null) {
+        name = mc.optString("name", "");
+        if (!mc.optString("universalName", "").isEmpty()) url = "https://www.linkedin.com/company/" + mc.optString("universalName") + "/";
+      }
+    }
+    return name.isEmpty() ? null : new String[]{name, url, head};
+  }
+
   private static void liWalkComments(Object o, String postId, java.util.LinkedHashMap<String, JSONObject> out, long[] total, int depth) throws Exception {
-    if (o == null || depth > 9) return;
+    if (o == null || depth > 11) return;
+    if (depth == 0 && o instanceof JSONObject) liIndexIncluded((JSONObject) o);
     if (o instanceof JSONArray) { JSONArray a = (JSONArray) o; for (int i = 0; i < a.length(); i++) liWalkComments(a.opt(i), postId, out, total, depth + 1); return; }
     if (!(o instanceof JSONObject)) return;
     JSONObject j = (JSONObject) o;
     // The post's own counters travel with LinkedIn's answer (SocialActivityCounts): comments, reposts, reactions.
     // Only those of this post (its urn in entityUrn/urn), never a comment's own counters.
     String own0 = j.optString("entityUrn", j.optString("urn", ""));
-    boolean ofPost = own0.contains(postId) && !own0.contains("comment");
+    boolean ofPost = own0.contains(postId) && !own0.contains("comment") || (j.optString("$type", "").endsWith("SocialActivityCounts") && own0.contains(postId) && !own0.contains("comment"));
     for (String k : new String[]{"numComments", "totalComments"}) if (j.has(k) && j.opt(k) instanceof Number && (ofPost || own0.isEmpty())) total[0] = Math.max(total[0], j.optLong(k));
-    if (ofPost && j.opt("numShares") instanceof Number) total[1] = Math.max(total[1], j.optLong("numShares"));
+    if ((ofPost || own0.isEmpty()) && j.opt("numShares") instanceof Number) total[1] = Math.max(total[1], j.optLong("numShares"));
     if (ofPost && j.opt("numLikes") instanceof Number) total[2] = Math.max(total[2], j.optLong("numLikes"));
     String type = j.optString("$type", "");
-    Object who = j.opt("commenter");
-    if ((type.endsWith("Comment") || j.has("commentary")) && who instanceof JSONObject) {
-      JSONObject w = (JSONObject) who;
+    String[] actor = (type.endsWith("Comment") || j.has("commentary") || j.has("commentV2")) ? liActor(j) : null;
+    if (actor != null) {
       String text = liCmtText(j.opt("commentary"));
-      String name = liCmtText(w.opt("title"));
-      String url = w.optString("navigationUrl", "");
-      java.util.List<String> own = liIds(j.optString("entityUrn", j.optString("urn", "")), postId);
-      if (!text.isEmpty() && !name.isEmpty() && !own.isEmpty() && !out.containsKey(own.get(0))) {
+      if (text.isEmpty()) text = liCmtText(j.opt("commentV2"));
+      if (text.isEmpty()) text = liCmtText(j.opt("comment"));
+      String name = actor[0], url = actor[1];
+      String urn = j.optString("urn", j.optString("entityUrn", ""));
+      java.util.List<String> own = liIds(urn, postId);
+      // urn:li:comment:(activity:P,C) or, for a reply, urn:li:comment:(urn:li:comment:(activity:P,PARENT),C):
+      // the comment's own id is the last one. The newer fsd_comment urns put it first.
+      boolean last = urn.startsWith("urn:li:comment:");
+      String cid = own.isEmpty() ? null : last ? own.get(own.size() - 1) : own.get(0);
+      if (!text.isEmpty() && cid != null && !out.containsKey(cid)) {
         java.util.List<String> par = liIds(j.optString("parentCommentUrn", j.optString("*parentComment", "")), postId);
-        String pid = !par.isEmpty() ? par.get(par.size() - 1) : own.size() > 1 ? own.get(1) : null;
+        String pid = !par.isEmpty() ? par.get(par.size() - 1) : own.size() > 1 ? (last ? own.get(own.size() - 2) : own.get(1)) : null;
         JSONObject c = new JSONObject();
-        c.put("commentId", "urn:li:comment:(activity:" + postId + "," + own.get(0) + ")");
+        c.put("commentId", "urn:li:comment:(activity:" + postId + "," + cid + ")");
         if (pid != null) c.put("parentId", "urn:li:comment:(activity:" + postId + "," + pid + ")");
         c.put("author", name.trim());
         if (url.startsWith("https://www.linkedin.com/")) c.put("authorProfileUrl", url.replaceAll("\\?.*$", ""));
-        String head = liCmtText(w.opt("subtitle"));
-        if (!head.isEmpty()) c.put("authorHeadline", head);
+        String head = actor[2];
+        if (head != null && !head.isEmpty()) c.put("authorHeadline", head);
         c.put("text", text); c.put("isReply", pid != null); c.put("source", "app");
-        out.put(own.get(0), c);
+        out.put(cid, c);
       }
     }
     java.util.Iterator<String> it = j.keys();
@@ -1715,12 +1763,13 @@ public class MainActivity extends Activity {
     String V = "https://www.linkedin.com/voyager/api/";
     // Known shapes of LinkedIn's comment list, one request each until one answers with comments.
     java.util.List<String> bases = new java.util.ArrayList<>();
+    // Live 5 Dec 02:00: only this one answered 200 (all others 400): tried first.
+    bases.add(V + "feed/comments?count=50&q=comments&sortOrder=RELEVANCE&updateId=" + ea + "&start=");
     for (String d : new String[]{"", "decorationId=com.linkedin.voyager.dash.deco.social.CommentsV2-35&", "decorationId=com.linkedin.voyager.dash.deco.social.Comment-23&"}) {
       bases.add(V + "voyagerSocialDashComments?" + d + "count=50&numReplies=20&q=comments&socialDetailUrn=" + sd + "&sortOrder=RELEVANCE&start=");
       bases.add(V + "voyagerSocialDashComments?" + d + "count=50&numReplies=20&q=comments&socialDetailUrn=" + sdRaw + "&sortOrder=RELEVANCE&start=");
     }
     bases.add(V + "feed/comments?count=50&q=comments&sortOrder=RELEVANCE&updateId=activity:" + postId + "&start=");
-    bases.add(V + "feed/comments?count=50&q=comments&sortOrder=RELEVANCE&updateId=" + ea + "&start=");
     bases.add(V + "feed/comments?count=50&q=comments&sortOrder=RELEVANCE&threadUrn=" + ea + "&start=");
     JSONArray probes = new JSONArray();
     java.util.LinkedHashMap<String, JSONObject> got = new java.util.LinkedHashMap<>();
@@ -1739,6 +1788,15 @@ public class MainActivity extends Activity {
       if (body != null) try { liWalkComments(new JSONObject(body), postId, got, total, 0); } catch (Exception e) { info[1] = "parse: " + e.getMessage(); }
       JSONObject p = new JSONObject().put("url", base.replace("https://www.linkedin.com", "").replaceAll("socialDetailUrn=[^&]*", "socialDetailUrn=…")).put("restli2", hUsed == h2).put("status", info[0]).put("read", got.size() - before).put("total", total[0] < 0 ? JSONObject.NULL : total[0]);
       if (info[1] != null) p.put("error", info[1].length() > 300 ? info[1].substring(0, 300) : info[1]);
+      if (body != null && got.size() == before) {
+        // Answered but nothing recognised: say what the answer holds (types and the first keys), never its text.
+        p.put("bytes", body.length());
+        java.util.TreeMap<String, Integer> types = new java.util.TreeMap<>();
+        java.util.regex.Matcher tm = java.util.regex.Pattern.compile("\"\\$type\":\"([^\"]+)\"").matcher(body);
+        while (tm.find()) types.merge(tm.group(1).replaceAll(".*\\.", ""), 1, Integer::sum);
+        p.put("types", new JSONObject(types));
+        try { JSONObject root = new JSONObject(body); JSONObject inc0 = root.optJSONArray("included") != null && root.optJSONArray("included").length() > 0 ? root.optJSONArray("included").optJSONObject(0) : null; if (inc0 != null) { JSONArray ks = new JSONArray(); java.util.Iterator<String> kit = inc0.keys(); while (kit.hasNext() && ks.length() < 30) ks.put(kit.next()); p.put("firstKeys", ks); } JSONObject dd = root.optJSONObject("data"); if (dd != null) { JSONArray ks = new JSONArray(); java.util.Iterator<String> kit = dd.keys(); while (kit.hasNext() && ks.length() < 20) ks.put(kit.next()); p.put("dataKeys", ks); if (dd.optJSONObject("paging") != null) p.put("paging", dd.optJSONObject("paging")); } } catch (Exception ignored) {}
+      }
       probes.put(p);
       if (got.size() == before) continue;
       pages = 1;

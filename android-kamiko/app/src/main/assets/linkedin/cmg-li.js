@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var VERSION = '2026.12.05-14';
+  var VERSION = '2026.12.05-15';
   if (window.__cmgLi && window.__cmgLi.version === VERSION) return;
 
   var env = { noLayout: !!window.__cmgLiNoLayout, delayScale: window.__cmgLiDelayScale == null ? 1 : window.__cmgLiDelayScale };
@@ -548,19 +548,29 @@
         }
         return false;
       });
-      var first = iconNums[0], bar = null;
-      if (first) for (var q2 = first.parentElement, d2 = 0; q2 && q2 !== c && d2 < 6; q2 = q2.parentElement, d2++) {
-        var inside = iconNums.filter(function (x) { return q2.contains(x); });
-        if (inside.length >= 2 && txt(q2).replace(/\s+/g, ' ').length < 140) { bar = inside; break; }
+      // The bar is found from the reaction total already read (live: the first bare number was not always in it),
+      // else from the first number next to an icon; every element whose own text is a bare number counts.
+      var ownNum = function (e) { var t = (ownText(e) || '').trim(); return t && NUMRX.test(t) && !inCommentBlock(e, c) ? t : null; };
+      var numEls = qsa(c, 'span,div,p,button,a,strong,b').filter(function (e) { return ownNum(e) && !(e.children.length && qsa(e, '*').some(function (x) { return x !== e && ownNum(x); })); });
+      var inReactBtn = function (e) { for (var q5 = e, d5 = 0; q5 && q5 !== c && d5 < 4; q5 = q5.parentElement, d5++) if (/r[ée]action|r[ée]agir|reaction|react\b|j.aime|like/i.test((attr(q5, 'aria-label') || '') + ' ' + (attr(q5, 'title') || ''))) return true; return false; };
+      var first = (counts.reactions != null ? numEls.find(function (e) { return parseCount(ownNum(e)) === counts.reactions; }) : null) || numEls.find(inReactBtn) || iconNums[0], bar = null;
+      if (first) for (var q2 = first.parentElement, d2 = 0; q2 && q2 !== c.parentElement && d2 < 7; q2 = q2.parentElement, d2++) {
+        var inside = numEls.filter(function (x) { return q2.contains(x); });
+        // From the reaction total on, at most three numbers (reactions, comments, reposts): numbers before it
+        // (header, badges) are not part of the bar.
+        inside = inside.filter(function (x) { return x === first || (first.compareDocumentPosition(x) & 4); }).slice(0, 3);
+        if (inside.length >= 2 && txt(q2).replace(/\s+/g, ' ').length < 260) { bar = inside.map(function (x) { return { e: x, t: ownNum(x) }; }); break; }
       }
+      if (bar) bar = bar.map(function (x) { return x.e; });
+      counts.barText = first ? (function () { for (var q4 = first.parentElement, d4 = 0; q4 && d4 < 4; q4 = q4.parentElement, d4++) if (txt(q4).replace(/\s+/g, ' ').length > 25) return txt(q4).replace(/\s+/g, ' ').slice(0, 160); return null; })() : null;
       if (bar) {
         var kindOf = function (e) { for (var q3 = e, d3 = 0; q3 && q3 !== c && d3 < 4; q3 = q3.parentElement, d3++) { var l = (attr(q3, 'aria-label') || '') + ' ' + (attr(q3, 'title') || ''); if (/republi|repost|partag|share|reshare|compartir|teilen/i.test(l)) return 'reposts'; if (/comment|comentar|kommentar/i.test(l)) return 'comments'; if (/r[ée]action|r[ée]agir|j.aime|like|reaccion|reaktion/i.test(l)) return 'reactions'; } return null; };
         var order = ['reactions', 'comments', 'reposts'], taken = {};
         bar.forEach(function (e, idx) {
           var k = kindOf(e) || (bar.length >= 3 ? order[idx] : null);
-          if (!k && bar.length === 2) k = counts.reactions != null && parseCount(txt(e)) === counts.reactions ? 'reactions' : idx === 0 ? 'reactions' : 'comments';
+          if (!k && bar.length === 2) k = counts.reactions != null && parseCount((ownText(e) || txt(e)).trim()) === counts.reactions ? 'reactions' : idx === 0 ? 'reactions' : 'comments';
           if (!k || taken[k]) return; taken[k] = 1;
-          var v = parseCount(txt(e));
+          var v = parseCount((ownText(e) || txt(e)).trim());
           if (v == null) return;
           if (k === 'reactions' && counts.reactions == null) counts.reactions = v;
           if (k === 'comments' && counts.comments == null) { counts.comments = v; counts.commentsBy = 'icon_bar'; }
@@ -582,6 +592,7 @@
       reactionCount: counts.reactions,
       commentCount: counts.comments,
       repostCount: counts.reposts,
+      counterBar: counts.comments == null || counts.reposts == null ? (counts.barText || undefined) : undefined,
       detectedBy: Object.keys(p.vias || {}),
       contextActor: contextActor && contextActor !== info.name ? contextActor : undefined,
       video: video || undefined,

@@ -733,7 +733,7 @@ test('fixture (live, 4 Dec): comments drawn only after scrolling, counter split 
   assert.equal(w.document.querySelectorAll('article.cm').length,0,'no comment before scrolling');
   const r=await li.readComments({postUrl:MENSCH});
   assert.equal(r.status,'ok',JSON.stringify(r.diagnostics));
-  assert.equal(r.readerVersion,'2026.12.05-14');
+  assert.equal(r.readerVersion,'2026.12.05-15');
   assert.equal(r.scope,'urn');
   assert.equal(r.post.author,'Arthur Mensch','the post, not a comment carrying the post id');
   assert.match(r.post.text,/annonce/);
@@ -762,7 +762,7 @@ test('fixture (live layout, 4 Dec): comment text wrapped in a role=button and co
   assert.match(html,/role="button" tabindex="0" class="cm-body"/);
   const {w,li}=page('',MENSCH,{html});
   const r=await li.readComments({postUrl:MENSCH});
-  assert.equal(r.readerVersion,'2026.12.05-14');
+  assert.equal(r.readerVersion,'2026.12.05-15');
   assert.equal(r.retrieved,14,JSON.stringify(r.badTexts));
   for(const c of r.comments)assert.match(c.text,/fixture\)/,`${c.author}: ${c.text}`);
   assert.equal(r.comments.find((c:Li)=>c.author==='Thierry Fautier').reactionCount,12);
@@ -778,7 +778,7 @@ test('fixture (live, 13:25): "Suivre" not in texts, load-more drawn as plain tex
   assert.match(html,/<div onclick="openReplies/);
   const {w,li}=page('',MENSCH,{html});
   const r=await li.readComments({postUrl:MENSCH});
-  assert.equal(r.readerVersion,'2026.12.05-14');
+  assert.equal(r.readerVersion,'2026.12.05-15');
   assert.ok(r.comments.every((c:Li)=>!/Suivre/.test(c.text)),JSON.stringify(r.comments.map((c:Li)=>c.text)));
   const th=r.comments.find((c:Li)=>c.author==='Thierry Fautier');
   assert.equal(th.repliesRead,8);
@@ -801,7 +801,7 @@ test('fixture (live, 14:14): "Les plus pertinents" shows a few comments; after s
   const {w,li}=page('',MENSCH,{html:html2});
   assert.equal(w.document.querySelectorAll('article.cm').length,2);
   const r=await li.readComments({postUrl:MENSCH});
-  assert.equal(r.readerVersion,'2026.12.05-14');
+  assert.equal(r.readerVersion,'2026.12.05-15');
   assert.deepEqual(plain(r.post.commentPasses.map((p:Li)=>p.sort)),['relevant','recent']);
   assert.equal(r.retrieved,14,JSON.stringify({passes:r.post.commentPasses,afterSort:r.afterSort}));
   assert.equal(r.comments.find((c:Li)=>c.author==='Thierry Fautier').repliesRead,8);
@@ -817,7 +817,7 @@ test('fixture (live, 15:00): comments loaded 10 by 10 when the last one is scrol
    HTMLElement.prototype.scrollIntoView=function(o){if(this.classList&&this.classList.contains('cm')&&o&&o.block==='end'&&this===document.querySelector('#list article:last-child')&&shown<30){var h='';for(var i=shown+1;i<=shown+10;i++)h+=CARD.split('p0/').join('p'+i+'/').replace('Personne 0','Personne '+i).replace('Titre 0','Titre '+i).replace('numéro 0','numéro '+i).replace('753420000000002000','75342000000000'+(2000+i));shown+=10;document.getElementById('list').insertAdjacentHTML('beforeend',h);}};</script></body></html>`;
   const {w,li}=page('',MENSCH,{html});
   const r=await li.readComments({postUrl:MENSCH});
-  assert.equal(r.readerVersion,'2026.12.05-14');
+  assert.equal(r.readerVersion,'2026.12.05-15');
   assert.equal(r.post.commentCount,30,'counter read outside the post card');
   assert.equal(r.retrieved,30,JSON.stringify({dom:w.document.querySelectorAll("article.cm").length,a:r.comments.map((c:Li)=>c.author+"|"+c.commentId)}));
   assert.equal(r.complete,true);
@@ -837,7 +837,7 @@ test('fixture (live, 15:30): replies arriving slowly after « Voir 9 autres rép
   assert.match(html,/Voir 9 autres réponses/);
   const {w,li}=page('',MENSCH,{html});
   const r=await li.readComments({postUrl:MENSCH,threadAuthor:'Thierry Fautier'});
-  assert.equal(r.readerVersion,'2026.12.05-14');
+  assert.equal(r.readerVersion,'2026.12.05-15');
   assert.equal(r.thread.repliesRead,10,JSON.stringify(r.clickTraces));
   assert.equal(r.thread.declaredAtLeast,10,'1 shown + 9 announced');
   assert.equal(r.thread.complete,null,'exact total not shown by LinkedIn: never called complete');
@@ -890,7 +890,7 @@ test('fixture (live, 20:13): no comment counter on the page — the total is rea
     .replace('</main>','</main><code style="display:none">{"entityUrn":"urn:li:fsd_socialActivityCounts:urn:li:activity:7534187042025480192","numComments":14,"numLikes":152}</code>');
   const {li}=page('',MENSCH,{html});
   const r=await li.readComments({postUrl:MENSCH});
-  assert.equal(r.readerVersion,'2026.12.05-14');
+  assert.equal(r.readerVersion,'2026.12.05-15');
   assert.equal(r.post.commentCount,14);
   assert.equal(r.post.commentCountSource,'page_data');
   assert.equal(r.displayedCount,14);
@@ -926,7 +926,7 @@ test('fixture (live 21:27, LinkedIn SDUI): a page of comments arriving slowly af
     win.fetch=()=>new Promise(res=>setTimeout(()=>res({ok:true,status:200,headers:{get:()=>'text/plain'},text:()=>Promise.resolve('0:["$","x",{"text":"20 commentaires"}]'),clone(){return this;}}),400));
   }});
   const r=await li.readComments({postUrl:MENSCH});
-  assert.equal(r.readerVersion,'2026.12.05-14');
+  assert.equal(r.readerVersion,'2026.12.05-15');
   assert.equal(r.retrieved,20,JSON.stringify(r.api));
   assert.equal(r.displayedCount,20,'total from LinkedIn answer text');
   assert.equal(r.complete,true);
@@ -972,4 +972,16 @@ for (const labelled of [true,false]) test(`fixture (live 5 Dec screenshot): bare
   assert.equal(r.post.repostCount,154);
   assert.equal(r.displayedCount,223);
   assert.equal(r.complete,false);
+});
+
+test('fixture (live 5 Dec, deeper markup): numbers nested in spans, a bare "2" in the header before the bar, totals still read from the bar', async ()=>{
+  const b=(n:string)=>`<div role="button" tabindex="0"><span><svg width="16" height="16"><path d="M0 0"/></svg></span><span><span>${n}</span></span></div>`;
+  const card=`<article class="cm" data-id="urn:li:comment:(activity:7534187042025480192,7534200000000003001)"><a href="https://www.linkedin.com/in/q1/"><img src="https://media.licdn.com/dms/image/v2/q1/profile-displayphoto/0.jpg" alt=""></a><div><a href="https://www.linkedin.com/in/q1/"><span>Membre 1</span></a></div><div>Titre</div><div>2 h</div><div><span>Commentaire 1 (fixture).</span></div><div><button>J’aime</button><button>Répondre</button></div></article>`;
+  const html=`<!doctype html><html lang="fr"><body><main><div componentkey="urn:li:activity:7534187042025480192"><div><a href="https://www.linkedin.com/in/arthur-mensch/"><span>Arthur Mensch</span></a><div>CEO</div><div>1 j</div><span><svg width="8" height="8"><path d="M0 0"/></svg><span>2</span></span></div><div><span dir="ltr">Texte du post (fixture) assez long pour être un post.</span></div>
+   <div class="bar"><div><img src="https://media.licdn.com/me.jpg" alt=""></div><button aria-label="Ouvrir le menu des réactions"><svg width="16" height="16"><path d="M0 0"/></svg><span>5 009</span></button>${b('223')}${b('154')}<div role="button"><svg width="16" height="16"><path d="M1 1"/></svg></div></div></div><section id="list">${card}</section></main></body></html>`;
+  const {li}=page('',MENSCH,{html});
+  const r=await li.readComments({postUrl:MENSCH});
+  assert.equal(r.post.reactionCount,5009);
+  assert.equal(r.post.commentCount,223,JSON.stringify(r.post.counterBar));
+  assert.equal(r.post.repostCount,154);
 });
