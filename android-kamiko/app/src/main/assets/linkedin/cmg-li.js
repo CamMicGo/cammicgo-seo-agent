@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var VERSION = '2026.12.04-13';
+  var VERSION = '2026.12.05-14';
   if (window.__cmgLi && window.__cmgLi.version === VERSION) return;
 
   var env = { noLayout: !!window.__cmgLiNoLayout, delayScale: window.__cmgLiDelayScale == null ? 1 : window.__cmgLiDelayScale };
@@ -535,6 +535,39 @@
       if (hitR) { var rm = (txt(hitR) || '').replace(/\s+/g, ' ').trim().match(RC) || label(hitR).replace(/\s+/g, ' ').trim().match(RC); if (rm) counts.reposts = parseCount(rm[1]); }
     }
     var urn = p.urn || urnOf(c);
+        // Mobile (live 5 Dec, screenshot): the bar under the post shows bare numbers next to icons only:
+    // [thumb] 5 009  [bubble] 223  [two arrows in a loop] 154  [send]. No words: read them in that order, the
+    // label of the button around each (Commenter, Republier…) confirms which is which when there is one.
+    if (counts.comments == null || counts.reposts == null) {
+      var NUMRX = /^\d[\d\s.,\u00a0\u202f]*[kK]?$/;
+      var iconNums = qsa(c, 'span,div,p,button,a').filter(function (e) {
+        if (e.children.length || !NUMRX.test(txt(e).trim()) || inCommentBlock(e, c)) return false;
+        for (var q = e.parentElement, d = 0; q && q !== c && d < 3; q = q.parentElement, d++) {
+          if (txt(q).trim() !== txt(e).trim()) break;
+          if (q.querySelector('svg,img,[role=img]')) return true;
+        }
+        return false;
+      });
+      var first = iconNums[0], bar = null;
+      if (first) for (var q2 = first.parentElement, d2 = 0; q2 && q2 !== c && d2 < 6; q2 = q2.parentElement, d2++) {
+        var inside = iconNums.filter(function (x) { return q2.contains(x); });
+        if (inside.length >= 2 && txt(q2).replace(/\s+/g, ' ').length < 140) { bar = inside; break; }
+      }
+      if (bar) {
+        var kindOf = function (e) { for (var q3 = e, d3 = 0; q3 && q3 !== c && d3 < 4; q3 = q3.parentElement, d3++) { var l = (attr(q3, 'aria-label') || '') + ' ' + (attr(q3, 'title') || ''); if (/republi|repost|partag|share|reshare|compartir|teilen/i.test(l)) return 'reposts'; if (/comment|comentar|kommentar/i.test(l)) return 'comments'; if (/r[ée]action|r[ée]agir|j.aime|like|reaccion|reaktion/i.test(l)) return 'reactions'; } return null; };
+        var order = ['reactions', 'comments', 'reposts'], taken = {};
+        bar.forEach(function (e, idx) {
+          var k = kindOf(e) || (bar.length >= 3 ? order[idx] : null);
+          if (!k && bar.length === 2) k = counts.reactions != null && parseCount(txt(e)) === counts.reactions ? 'reactions' : idx === 0 ? 'reactions' : 'comments';
+          if (!k || taken[k]) return; taken[k] = 1;
+          var v = parseCount(txt(e));
+          if (v == null) return;
+          if (k === 'reactions' && counts.reactions == null) counts.reactions = v;
+          if (k === 'comments' && counts.comments == null) { counts.comments = v; counts.commentsBy = 'icon_bar'; }
+          if (k === 'reposts' && counts.reposts == null) { counts.reposts = v; counts.repostsBy = 'icon_bar'; }
+        });
+      }
+    }
     return {
       postUrl: postUrlOf(urn),
       urn: urn || null,
