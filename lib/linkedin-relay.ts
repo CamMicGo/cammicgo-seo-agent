@@ -387,7 +387,7 @@ export async function reuseSavedComments(userId:string,id:string,r:Obj){
   const key=(c:Obj)=>{const m=String(c.commentId??'').match(/(\d{12,22})\)?$/);return m?m[1]:String(c.commentId??'');};
   const seen=new Set(list.map(key));
   const before=list.length;
-  const cand=same.map(x=>({id:x.id,n:Math.max(num(x.cr),num(x.rt))})).filter(x=>x.n>0).sort((a,b)=>b.n-a.n).slice(0,3);
+  const cand=same.map(x=>({id:x.id,n:Math.max(num(x.cr),num(x.rt))})).filter(x=>x.n>0).sort((a,b)=>b.n-a.n).slice(0,2);
   for(const c of cand){
    const rows=await sb<Array<{c:unknown}>>('/rest/v1/cmg_linkedin_jobs?id=eq.'+c.id+'&user_id=eq.'+userId+'&select=c:result->comments').catch(()=>[]);
    const v=rows[0]?.c, arr=Array.isArray(v)?v:isObj(v)&&Array.isArray(v.comments)?v.comments:[];
@@ -407,7 +407,7 @@ export async function reuseSavedComments(userId:string,id:string,r:Obj){
   const pk=(p:Obj)=>String(p.profileUrl??p.url??'').replace(/[?#].*$/,'').replace(/\/+$/,'').toLowerCase()||'name:'+String(p.name??'').toLowerCase();
   const seen=new Set(people.map(pk));
   const before=people.length;
-  const cand=same.map(x=>({id:x.id,n:num(x.rx)})).filter(x=>x.n>0).sort((a,b)=>b.n-a.n).slice(0,3);
+  const cand=same.map(x=>({id:x.id,n:num(x.rx)})).filter(x=>x.n>0).sort((a,b)=>b.n-a.n).slice(0,2);
   for(const c of cand){
    const rows=await sb<Array<{p:unknown}>>('/rest/v1/cmg_linkedin_jobs?id=eq.'+c.id+'&user_id=eq.'+userId+'&select=p:result->reactions->people').catch(()=>[]);
    for(const it of (Array.isArray(rows[0]?.p)?rows[0]!.p as unknown[]:[]))if(isObj(it)){const k=pk(it);if(k!=='name:'&&!seen.has(k)){seen.add(k);people.push(it);}}
