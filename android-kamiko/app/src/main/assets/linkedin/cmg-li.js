@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var VERSION = '2026.12.05-17';
+  var VERSION = '2026.12.05-18';
   if (window.__cmgLi && window.__cmgLi.version === VERSION) return;
 
   var env = { noLayout: !!window.__cmgLiNoLayout, delayScale: window.__cmgLiDelayScale == null ? 1 : window.__cmgLiDelayScale };
@@ -225,6 +225,22 @@
     if (!pick) return '';
     var src = pick.currentSrc || attr(pick, 'src') || '';
     return /^data:/.test(src) || /ghost-person|ghost_person/.test(src) ? '' : src;
+  }
+  /**
+   * The post author's photo when the post block holds none (live 5 Dec: the avatar sits outside the element read
+   * as the post): any image anywhere on the page linked to that same profile, or inside a link named after them
+   * ("Voir le profil de Arthur Mensch"). Same person, so a photo of theirs found in the comments is right too.
+   */
+  function authorPhotoAnywhere(href, name) {
+    if (!href) return '';
+    var got = bestImg(document.body, href, name);
+    if (got) return got;
+    var n = norm(name || '');
+    if (!n) return '';
+    var hit = qsa(document.body, 'a[aria-label],[role=link][aria-label],button[aria-label]').find(function (a) { return norm(attr(a, 'aria-label')).indexOf(n) >= 0 && a.querySelector('img') && !isReactionIcon(a.querySelector('img')); });
+    var im = hit && hit.querySelector('img');
+    var src = im ? (im.currentSrc || attr(im, 'src') || '') : '';
+    return /^https?:/.test(src) && !/ghost-person|ghost_person/.test(src) ? src : '';
   }
   /** Name, profile link and photo for an actor link, never a badge ("Auteur") or a mention. */
   function actorInfo(link, scope) {
@@ -601,7 +617,7 @@
       urn: urn || null,
       author: info.name || null,
       authorProfileUrl: info.profileUrl || null,
-      authorPhotoUrl: info.photoUrl || null,
+      authorPhotoUrl: info.photoUrl || authorPhotoAnywhere(info.profileUrl, info.name) || null,
       authorHeadline: headline.slice(0, 220) || null,
       time: String(time || '').replace(/\s*[•·].*$/, '').trim().slice(0, 80) || null,
       text: text.slice(0, 5000),
@@ -1010,7 +1026,7 @@
       author: info.name || null,
       authorResolved: !!info.name,
       authorProfileUrl: info.profileUrl || null,
-      authorPhotoUrl: info.photoUrl || null,
+      authorPhotoUrl: info.photoUrl || authorPhotoAnywhere(info.profileUrl, info.name) || null,
       authorHeadline: headline.slice(0, 220) || null,
       isPostAuthor: isPostAuthor,
       text: text.slice(0, 4000),

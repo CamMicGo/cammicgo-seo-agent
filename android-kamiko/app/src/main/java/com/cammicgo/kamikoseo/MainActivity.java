@@ -2038,6 +2038,16 @@ public class MainActivity extends Activity {
           }
         }
         if (typed && typedAdded == 0 && resumed == 0) typed = false;  // the type lists brought nobody: the "All" list instead
+        // A type list cut by LinkedIn at 3 000 (HTTP 416): the "All" list is read too, its order differs and it
+        // can hold people of that type beyond the cut; merged without duplicates.
+        boolean capped = false;
+        for (int pi = 0; pi < passInfo.length(); pi++) { JSONObject pj = passInfo.optJSONObject(pi); if (pj != null && "http_416".equals(pj.optString("reason"))) capped = true; }
+        if (typed && capped && !doneTypes.has("all") && !"stopped".equals(rs[0]) && !"job_ended".equals(rs[0])) {
+          int[] pr = liPageList(id, template, headers, agent, expected, count, rs, null, postKey, doneTypes);
+          pages += pr[0]; added += pr[1];
+          try { passInfo.put(new JSONObject().put("type", "all").put("pages", pr[0]).put("added", pr[1]).put("reason", rs[0]).put("why", "type_list_capped")); } catch (Exception ignored) {}
+          if (!"stopped".equals(rs[0]) && !"job_ended".equals(rs[0]) && !"network".equals(rs[0])) { try { doneTypes.put("all", rs[0]); } catch (Exception ignored) {} liSaveReactionCache(postKey, doneTypes); }
+        }
         if (!typed && !"stopped".equals(rs[0]) && !"job_ended".equals(rs[0])) {
           int[] pr = liPageList(id, template, headers, agent, expected, count, rs, null, postKey, doneTypes);
           pages += pr[0]; added += pr[1];
@@ -2145,7 +2155,12 @@ public class MainActivity extends Activity {
       if (!f.exists() || System.currentTimeMillis() - f.lastModified() > 24L * 3600_000) return new JSONObject();
       byte[] b = new byte[(int) Math.min(f.length(), 8_000_000)];
       try (java.io.FileInputStream in = new java.io.FileInputStream(f)) { int off = 0, n; while (off < b.length && (n = in.read(b, off, b.length - off)) > 0) off += n; }
-      return new JSONObject(new String(b, "UTF-8"));
+      JSONObject o = new JSONObject(new String(b, "UTF-8"));
+      // Live 5 Dec 20:45: a read 24 h later skipped every type as "done" (0 pages, 1 s) while the post had grown
+      // from 4 938 to 5 205 reactions. "Done" now only holds for 45 minutes (to resume an interrupted read);
+      // after that every type is read again, the people already saved are kept and merged without duplicates.
+      if (System.currentTimeMillis() - f.lastModified() > 45L * 60_000) o.remove("done");
+      return o;
     } catch (Exception e) { return new JSONObject(); }
   }
   private synchronized void liSaveReactionCache(String postKey, JSONObject doneTypes) {
