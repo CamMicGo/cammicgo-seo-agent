@@ -166,6 +166,15 @@ export function reportPayload(data:unknown,base=process.env.APP_BASE_URL||'https
  const pic=(u:unknown)=>str(u).startsWith(base+'/')?str(u):'';
  const postPic=(u:unknown)=>/^https:\/\/media\.licdn\.com\/dms\/image\//.test(str(u))?str(u).slice(0,800):'';
  const post=(root.post&&typeof root.post==='object'?root.post:comments&&comments.post) as Obj|undefined;
+ // The author's photo when the post block gave none: the same profile among the comments or the reactions.
+ if(post&&!pic(post.authorPhotoUrl)){
+  const au=str(post.authorProfileUrl).replace(/\/+$/,'');
+  const same=(u:unknown)=>!!au&&str(u).replace(/\/+$/,'')===au;
+  const fromC=(comments&&Array.isArray(comments.comments)?comments.comments as Obj[]:[]).find(c=>same(c.authorProfileUrl)&&pic(c.authorPhotoUrl));
+  const fromR=(reactions&&Array.isArray(reactions.people)?reactions.people as Obj[]:[]).find(p=>same(p.profileUrl)&&pic(p.imageUrl||p.photoUrl));
+  const got=fromC?fromC.authorPhotoUrl:fromR?(fromR.imageUrl||fromR.photoUrl):'';
+  if(got)post.authorPhotoUrl=got;
+ }
  return {
   v:2,
   createdAt:new Date().toISOString(),
@@ -436,7 +445,10 @@ export function reportHtml(r:Obj,base=process.env.APP_BASE_URL||'https://seo.cam
   for(const v of values){const a=fid(f,v);const on=`body:has(#${a}:target) a[data-f="${f}"][data-v="${v}"]`;rules.push(`#${a}:target~.cards ${item}:not(${attr(v)}){display:none}`,`${on}{background:var(--soft)}`,`${on} .bfill{fill:#004182}`,`${on} .seg{stroke-width:28}`);}
   return values.map(v=>`<span class="anchor" id="${fid(f,v)}"></span>`).join('');
  };
- const panel=(id:string,f:string,values:string[],placeholder:boolean)=>`<div class="panel${placeholder?' wait':''}" id="${id}">${filterBlock('panel','.pc',f,values,v=>`[data-${f}="${v}"]`)}<span class="anchor" id="${fid(f,'all')}"></span><a class="reset" href="#${fid(f,'all')}">${h(W.showAll)}</a>${placeholder?`<p class="sub hint">${h(W.selectFilter)}</p>`:''}<div class="cards">${people.filter(p=>{const k=personKey(str(p.url),str(p.name));return f==='domain'?domainOf.has(k):f==='company'?companyOf.has(k):true;}).map(card).join('')}</div><div class="pcount"></div></div>`;
+ // Search in the people lists (name, headline, company…), like the comment search.
+ const peopleSearch=lang==='fr'?'Rechercher une personne (nom, titre, entreprise…)':lang==='es'?'Buscar una persona (nombre, cargo, empresa…)':lang==='de'?'Person suchen (Name, Titel, Unternehmen…)':lang==='it'?'Cerca una persona (nome, titolo, azienda…)':'Search people (name, headline, company…)';
+ const peopleNoMatch=lang==='fr'?'Aucune personne ne correspond':'No one matches';
+ const panel=(id:string,f:string,values:string[],placeholder:boolean)=>`<div class="panel${placeholder?' wait':''}" id="${id}">${filterBlock('panel','.pc',f,values,v=>`[data-${f}="${v}"]`)}<span class="anchor" id="${fid(f,'all')}"></span><a class="reset" href="#${fid(f,'all')}">${h(W.showAll)}</a>${placeholder?`<p class="sub hint">${h(W.selectFilter)}</p>`:''}${opt.nonce||opt.interactive?`<input type="search" class="cq pq" placeholder="${h(peopleSearch)}" aria-label="${h(peopleSearch)}"><p class="sub nomsg pqn" hidden>${h(peopleNoMatch)}</p>`:''}<div class="cards">${people.filter(p=>{const k=personKey(str(p.url),str(p.name));return f==='domain'?domainOf.has(k):f==='company'?companyOf.has(k):true;}).map(card).join('')}</div><div class="pcount"></div></div>`;
  const parts:string[]=[];
 
  // 1. Post analysed
@@ -510,6 +522,7 @@ export function reportHtml(r:Obj,base=process.env.APP_BASE_URL||'https://seo.cam
 window.addEventListener('beforeprint',function(){document.querySelectorAll('details').forEach(function(d){d.open=true;});});
 var q=document.getElementById('cq'),qn=document.getElementById('cqn');
 var fold=function(x){return String(x||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');};
+document.querySelectorAll('.pq').forEach(function(pq){var box=pq.closest('.panel'),msg=box&&box.querySelector('.pqn');pq.addEventListener('input',function(){var w=fold(pq.value).split(/\s+/).filter(Boolean),shown=0;box.querySelectorAll('.pc').forEach(function(c){var t=fold(c.textContent),ok=w.every(function(x){return t.indexOf(x)>=0;});c.classList.toggle('nomatch',!ok);if(ok)shown++;});if(msg)msg.hidden=!(w.length&&!shown);if(w.length)box.classList.remove('wait');});});
 if(q)q.addEventListener('input',function(){var w=fold(q.value).split(/\s+/).filter(Boolean),shown=0;document.querySelectorAll('#cp .cm').forEach(function(c){var t=fold(c.textContent),ok=w.every(function(x){return t.indexOf(x)>=0;});c.classList.toggle('nomatch',!ok);if(ok)shown++;});if(qn)qn.hidden=!(w.length&&!shown);});
 ${opt.nonce?`var pdf=document.getElementById('pdf');if(pdf)pdf.addEventListener('click',function(){window.print();});
 var del=document.getElementById('del');if(del)del.addEventListener('click',function(){var b=this;if(b.dataset.armed!=='1'){b.dataset.armed='1';b.querySelector('span').textContent=${JSON.stringify(W.confirm)};return;}b.disabled=true;fetch(location.pathname,{method:'DELETE'}).then(function(r){document.querySelector('main').innerHTML='<section class="card"><p>'+(r.ok?${JSON.stringify(W.deleted)}:${JSON.stringify(W.deleteFailed)})+'</p></section>';var t=document.querySelector('.tools');if(t)t.remove();});});`:''}})();`;
