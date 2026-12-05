@@ -363,31 +363,66 @@ export async function buildJobReport(userId:string,id:string):Promise<{url:strin
 type Obj=Record<string,unknown>;
 const isObj=(v:unknown):v is Obj=>!!v&&typeof v==='object'&&!Array.isArray(v);
 /**
- * A full extraction (comments + reactions) reads comments through the page only (about 30 on big posts). When a
- * comment read of the same post from the last 24 hours holds more (the app's own read: 190 of 223 live), the
- * report uses those comments, says so (commentsFrom), and keeps this extraction's reactions.
+ * Never lose what an earlier read of the same post already got (live 5 Dec 22:30: a new extraction had 3 704
+ * reactions and 36 comments where earlier ones of the day had 3 790 and 206). Every report unites this read with
+ * the reads of the same post kept on the server (24 hours): comments by comment id, reactions by person, this
+ * read's version first; the author's photo too. merged says how many came from earlier reads. Someone who removed
+ * their reaction since may still appear: the counts say "read", LinkedIn's totals stay the reference.
+ * Results are a few MB each: only the light fields are listed first, then at most 3 reads are fetched per part.
  */
 export async function reuseSavedComments(userId:string,id:string,r:Obj){
- const cx=r.comments;
- if(!isObj(cx)||!Array.isArray(cx.comments))return;
- const postId=postIdOf(r.postUrl??(isObj(r.post)?r.post.postUrl:undefined)??(isObj(cx.post)?cx.post.postUrl:undefined));
- if(!postId)return;
- const rows=await sb<Array<{id:string;completed_at:string;result:unknown}>>('/rest/v1/cmg_linkedin_jobs?user_id=eq.'+userId+'&operation=eq.post_comments&status=eq.done&id=neq.'+id+'&completed_at=gt.'+encodeURIComponent(new Date(Date.now()-24*3600_000).toISOString())+'&order=completed_at.desc&limit=20&select=id,completed_at,result');
- const mine=Number(cx.retrieved??cx.comments.length)||0;
- let best:{id:string;at:string;res:Obj}|null=null;
- for(const row of rows){
-  const res=row.result;
-  if(!isObj(res)||!Array.isArray(res.comments)||isObj(res.comments))continue;  // comment reads only
-  if(postIdOf(res.postUrl??(isObj(res.post)?res.post.postUrl:undefined))!==postId)continue;
-  const n=Number(res.retrieved??(res.comments as unknown[]).length)||0;
-  if(n>mine&&(!best||n>(Number(best.res.retrieved)||0)))best={id:row.id,at:row.completed_at,res};
+ const cx0=r.comments, rx0=r.reactions;
+ const postId=postIdOf(r.postUrl??(isObj(r.post)?r.post.postUrl:undefined)??(isObj(cx0)&&isObj(cx0.post)?cx0.post.postUrl:undefined));
+ if(!postId||!/^[0-9a-f-]{36}$/i.test(userId))return;
+ const since=encodeURIComponent(new Date(Date.now()-24*3600_000).toISOString());
+ type Light={id:string;completed_at:string;pu:string|null;pp:string|null;cpu:string|null;cr:string|null;rt:string|null;rx:string|null;aph:string|null;caph:string|null};
+ const light=await sb<Light[]>('/rest/v1/cmg_linkedin_jobs?user_id=eq.'+userId+'&operation=eq.post_comments&status=eq.done&id=neq.'+id+'&completed_at=gt.'+since+'&order=completed_at.desc&limit=40&select=id,completed_at,pu:result->>postUrl,pp:result->post->>postUrl,cpu:result->comments->post->>postUrl,cr:result->comments->>retrieved,rt:result->>retrieved,rx:result->reactions->>retrieved,aph:result->post->>authorPhotoUrl,caph:result->comments->post->>authorPhotoUrl').catch(()=>[] as Light[]);
+ const same=light.filter(x=>postIdOf(x.pu??x.pp??x.cpu)===postId);
+ if(!same.length)return;
+ const num=(v:unknown)=>Number(v)||0;
+ // Comments
+ const cx=isObj(cx0)&&Array.isArray(cx0.comments)?cx0:(Array.isArray(r.comments)?r:null);
+ if(cx){
+  const list=cx.comments as Obj[];
+  const key=(c:Obj)=>{const m=String(c.commentId??'').match(/(\d{12,22})\)?$/);return m?m[1]:String(c.commentId??'');};
+  const seen=new Set(list.map(key));
+  const before=list.length;
+  const cand=same.map(x=>({id:x.id,n:Math.max(num(x.cr),num(x.rt))})).filter(x=>x.n>0).sort((a,b)=>b.n-a.n).slice(0,3);
+  for(const c of cand){
+   const rows=await sb<Array<{c:unknown}>>('/rest/v1/cmg_linkedin_jobs?id=eq.'+c.id+'&user_id=eq.'+userId+'&select=c:result->comments').catch(()=>[]);
+   const v=rows[0]?.c, arr=Array.isArray(v)?v:isObj(v)&&Array.isArray(v.comments)?v.comments:[];
+   for(const it of arr as unknown[])if(isObj(it)){const k=key(it);if(k&&!seen.has(k)){seen.add(k);list.push(it);}}
+  }
+  if(list.length>before){
+   cx.retrieved=list.length;cx.readOnPage=list.length;
+   cx.topLevel=list.filter(c=>c.isReply!==true).length;cx.replies=list.filter(c=>c.isReply===true).length;
+   cx.commentsFrom={merged:list.length-before,note:(list.length-before)+' comments added from earlier reads of this post (last 24 h).'};
+   const shown=num(cx.displayedCount)||num(isObj(r.post)?r.post.commentCount:0);
+   if(shown&&list.length>=shown&&isObj(cx.checks)){cx.checks.countMatches=true;}
+  }
  }
- if(!best)return;
- const b=best.res;
- for(const k of ['comments','retrieved','readOnPage','topLevel','replies','displayedCount','complete','partial','checks','incompleteReasons','incompleteThreads','note','commentSource','nativeComments'])if(k in b)cx[k]=b[k];
- cx.commentsFrom={jobId:best.id,completedAt:best.at,note:'Comments from the comment read of this post at '+best.at+' (the app read them directly from LinkedIn); reactions from this extraction.'};
- const bp=isObj(b.post)?b.post:null;
- for(const target of [r.post,cx.post])if(isObj(target)&&bp)for(const k of ['commentCount','commentCountSource','repostCount','repostCountSource'])if(target[k]==null&&bp[k]!=null)target[k]=bp[k];
+ // Reactions
+ if(isObj(rx0)&&Array.isArray(rx0.people)){
+  const people=rx0.people as Obj[];
+  const pk=(p:Obj)=>String(p.profileUrl??p.url??'').replace(/[?#].*$/,'').replace(/\/+$/,'').toLowerCase()||'name:'+String(p.name??'').toLowerCase();
+  const seen=new Set(people.map(pk));
+  const before=people.length;
+  const cand=same.map(x=>({id:x.id,n:num(x.rx)})).filter(x=>x.n>0).sort((a,b)=>b.n-a.n).slice(0,3);
+  for(const c of cand){
+   const rows=await sb<Array<{p:unknown}>>('/rest/v1/cmg_linkedin_jobs?id=eq.'+c.id+'&user_id=eq.'+userId+'&select=p:result->reactions->people').catch(()=>[]);
+   for(const it of (Array.isArray(rows[0]?.p)?rows[0]!.p as unknown[]:[]))if(isObj(it)){const k=pk(it);if(k!=='name:'&&!seen.has(k)){seen.add(k);people.push(it);}}
+  }
+  if(people.length>before){
+   rx0.retrieved=people.length;
+   const by:Record<string,number>={};for(const p of people){const t=String(p.reaction??'');if(t)by[t]=(by[t]||0)+1;}
+   rx0.byType=by;
+   rx0.mergedFromEarlier=people.length-before;
+   const tot=num(rx0.expectedTotal);
+   rx0.note='Read '+people.length+(tot?' of '+tot:'')+' reactions ('+(people.length-before)+' kept from earlier reads of this post in the last 24 h).';
+  }
+ }
+ // The author's photo
+ for(const post of [r.post,isObj(cx0)?cx0.post:undefined])if(isObj(post)&&!post.authorPhotoUrl){const got=same.map(x=>x.aph||x.caph).find(Boolean);if(got)post.authorPhotoUrl=got;}
 }
 /** The delivered result (hosted photos, report link) replaces the raw one, so a later check reuses it. */
 export async function keepDeliveredResult(userId:string,id:string,result:unknown){
