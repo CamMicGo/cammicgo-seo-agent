@@ -1789,6 +1789,7 @@ public class MainActivity extends Activity {
     // The total shown on the post (bar: 223), the end of the read when LinkedIn's answer gives none.
     long target = r.optLong("displayedCount", -1);
     if (target <= 0 && r.optJSONObject("post") != null) target = r.optJSONObject("post").optLong("commentCount", -1);
+    { final int n0 = r.optInt("retrieved", 0); final long t0 = target; ui.post(() -> liNativeBars(id, n0, t0)); }
     int pages = 0; String stop = "end";
     JSONObject hUsed = h;
     for (int bi = 0; bi < bases.size() * 2; bi++) {
@@ -1834,7 +1835,8 @@ public class MainActivity extends Activity {
         for (java.util.Map.Entry<String, JSONObject> pe : pageGot.entrySet()) got.putIfAbsent(pe.getKey(), pe.getValue());
         if (target > 0 && got.size() >= target) break;
         final int n = got.size(); final long t = total[0];
-        ui.post(() -> { if (linkedinStopButton != null) linkedinStopButton.setText(I18n.t(this, "li_stop_report") + " · " + n + (t > 0 ? " / " + t : "") + (fr() ? " commentaires" : " comments")); });
+        final long tg = target > 0 ? target : t;
+        ui.post(() -> liNativeBars(id, n, tg));
       }
       }
       break;
@@ -1888,7 +1890,8 @@ public class MainActivity extends Activity {
         }
         if (goodShape == null && threadsAsked >= 3) break;  // no shape works: stop asking
         final int n = got.size();
-        ui.post(() -> { if (linkedinStopButton != null) linkedinStopButton.setText(I18n.t(this, "li_stop_report") + " · " + n + (fr() ? " commentaires" : " comments")); });
+        final long tg2 = target;
+        ui.post(() -> liNativeBars(id, n, tg2));
       }
     }
     for (JSONObject c : got.values()) { c.remove("_thread"); c.remove("_urn"); }
@@ -1932,6 +1935,19 @@ public class MainActivity extends Activity {
         r.put("complete", true); r.put("partial", false); r.remove("incompleteReasons"); r.remove("incompleteThreads"); r.put("note", JSONObject.NULL);
       }
     }
+  }
+
+  /**
+   * Live 5 Dec 02:46: while the app itself read the comments (several minutes), the bars stood still or were
+   * gone. They now follow this read: comments read / total shown on the post.
+   */
+  private void liNativeBars(String id, int read, long total) {
+    if (!id.equals(liProgressJob)) return;
+    liCommentsRead = read;
+    if (total > 0) liCommentsTotal = (int) total;
+    linkedinBusySince = System.currentTimeMillis();
+    liDrawCounts();
+    if (linkedinStopButton != null && !liStopRequested) { linkedinStopButton.setVisibility(View.VISIBLE); linkedinStopButton.setText(I18n.t(this, "li_stop_report") + " · " + read + (total > 0 ? " / " + total : "") + (fr() ? " commentaires" : " comments")); }
   }
 
   /** liGet that also says what went wrong: info[0] = HTTP status, info[1] = error or start of LinkedIn's answer. */
