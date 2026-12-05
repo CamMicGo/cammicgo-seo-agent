@@ -84,3 +84,30 @@ export function locateSavedComment(results:Array<{id:string;result:unknown}>,pos
  }
  return {status:'not_found' as const};
 }
+
+/**
+ * One person once (live 5 Dec: 300 of the 314 people read on the page were also read through LinkedIn's data
+ * service under another link, /in/ACoA… instead of /in/name, and counted twice, without photo). Same name and the
+ * same or a shorter headline: one entry, the photo of whichever has one, the readable link kept.
+ */
+export function dedupePeople(people:Obj[]):Obj[]{
+ const nk=(v:unknown)=>String(v??'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
+ const isUrn=(u:unknown)=>/\/in\/ACoA/i.test(String(u??''));
+ const byName=new Map<string,Obj[]>();
+ const out:Obj[]=[];
+ for(const p of people){
+  const n=nk(p.name);
+  const twins=n?byName.get(n)||[]:[];
+  const h=nk(p.headline);
+  const twin=twins.find(t=>{const th=nk(t.headline);return isUrn(t.profileUrl)!==isUrn(p.profileUrl)&&(!h||!th||th.startsWith(h.slice(0,40))||h.startsWith(th.slice(0,40)));});
+  if(twin){
+   for(const k of ['imageUrl','photoUrl','linkedinPhotoUrl','headline','reaction','reactionLabel','reactionIconUrl'])if(!twin[k]&&p[k])twin[k]=p[k];
+   if(isUrn(twin.profileUrl)&&!isUrn(p.profileUrl)&&p.profileUrl)twin.profileUrl=p.profileUrl;
+   if(String(p.headline??'').length>String(twin.headline??'').length)twin.headline=p.headline;
+   continue;
+  }
+  out.push(p);
+  if(n){twins.push(p);byName.set(n,twins);}
+ }
+ return out;
+}
