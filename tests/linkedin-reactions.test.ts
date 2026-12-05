@@ -393,3 +393,20 @@ test('analysis groups with keywords cover every person of the report, not only t
   assert.equal(out.peopleClassified,6);
   assert.deepEqual(out.companyGroups!.map(g=>g.ids),[['https://www.linkedin.com/in/e']]);
 });
+
+
+test('interactive reaction directory supports name, headline and reaction searches; print retains all cards',()=>{
+ const p=built('fr');
+ const online=reportHtml(p,B,{nonce:'abc'});
+ const exported=reportHtml(p,B,{interactive:true});
+ for(const page of [online,exported]){
+  assert.match(page,/id="rq"/);
+  assert.match(page,/id="cq"/);
+  assert.match(page,/data-reaction-label="J’aime"/);
+  assert.match(page,/filterReactions/);
+  assert.match(page,/Rechercher par nom, fonction, entreprise ou réaction/);
+  assert.ok(page.includes('split(/\\s+/)'),'generated script splits on whitespace');
+  assert.match(page,/\.cards \.pc\{display:flex!important\}/);
+ }
+ assert.doesNotMatch(reportHtml(p,B),/id="rq"/);
+});
