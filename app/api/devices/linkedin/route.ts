@@ -2,6 +2,9 @@ import {NextRequest,NextResponse} from 'next/server';
 import {deviceFromAuthorization,sb,touchDevice} from '@/lib/device-relay';
 import {buildJobReport,claimLinkedIn,finishLinkedIn,saveLinkedInBatch,saveLinkedInProgress} from '@/lib/linkedin-relay';
 export const runtime='nodejs';
+// Finishing a big post builds its report (thumbnails, earlier reads united): it needs more than the default time
+// (live 5 Dec 23:21: the report of a 3 600-reaction extraction was never written).
+export const maxDuration=60;
 export async function GET(req:NextRequest){
  try{
   const device=await deviceFromAuthorization(req.headers.get('authorization'));
