@@ -1786,6 +1786,10 @@ public class MainActivity extends Activity {
     JSONArray probes = new JSONArray();
     java.util.LinkedHashMap<String, JSONObject> got = new java.util.LinkedHashMap<>();
     long[] total = {-1, -1, -1};
+    // The total shown on the post (bar: 223), the end of the read when LinkedIn's answer gives none.
+    long target = r.optLong("displayedCount", -1);
+    if (target <= 0 && r.optJSONObject("post") != null) target = r.optJSONObject("post").optLong("commentCount", -1);
+    { final int n0 = r.optInt("retrieved", 0); final long t0 = target; ui.post(() -> liNativeBars(id, n0, t0)); }
     int pages = 0; String stop = "end";
     JSONObject hUsed = h;
     for (int bi = 0; bi < bases.size() * 2; bi++) {
@@ -1812,18 +1816,28 @@ public class MainActivity extends Activity {
       probes.put(p);
       if (got.size() == before) continue;
       pages = 1;
-      for (int start = 50; pages < 40; start += 50, pages++) {
+      java.util.List<String> sorts = new java.util.ArrayList<>();
+      sorts.add(base);
+      if (base.contains("sortOrder=RELEVANCE")) { sorts.add(base.replace("sortOrder=RELEVANCE", "sortOrder=REVERSE_CHRONOLOGICAL")); sorts.add(base.replace("sortOrder=RELEVANCE", "sortOrder=CHRONOLOGICAL")); }
+      for (int si = 0; si < sorts.size(); si++) {
+      String sbase = sorts.get(si);
+      if (si > 0) { if (target > 0 && got.size() >= target) break; String fb = liGetVerbose(sbase + "0", hUsed, agent, new String[2]); if (fb != null) try { liWalkComments(new JSONObject(fb), postId, got, total, 0); } catch (Exception ignored) {} }
+      for (int start = 50; pages < 120; start += 50, pages++) {
         if (liStopRequested) { stop = "stopped"; break; }
-        if (total[0] > 0 && got.size() >= total[0]) break;
         linkedinBusySince = System.currentTimeMillis();
         Thread.sleep(2000 + (long) (Math.random() * 2000));
-        String nb = liGetVerbose(base + start, hUsed, agent, new String[2]);
+        String nb = liGetVerbose(sbase + start, hUsed, agent, new String[2]);
         if (nb == null) { stop = "http_error"; break; }
-        int b2 = got.size();
-        try { liWalkComments(new JSONObject(nb), postId, got, total, 0); } catch (Exception e) { stop = "parse"; break; }
-        if (got.size() == b2) break;
+        java.util.LinkedHashMap<String, JSONObject> pageGot = new java.util.LinkedHashMap<>();
+        try { liWalkComments(new JSONObject(nb), postId, pageGot, total, 0); } catch (Exception e) { stop = "parse"; break; }
+        // The end is an empty page (a page of comments already seen in another order is not the end).
+        if (pageGot.isEmpty()) break;
+        for (java.util.Map.Entry<String, JSONObject> pe : pageGot.entrySet()) got.putIfAbsent(pe.getKey(), pe.getValue());
+        if (target > 0 && got.size() >= target) break;
         final int n = got.size(); final long t = total[0];
-        ui.post(() -> { if (linkedinStopButton != null) linkedinStopButton.setText(I18n.t(this, "li_stop_report") + " · " + n + (t > 0 ? " / " + t : "") + (fr() ? " commentaires" : " comments")); });
+        final long tg = target > 0 ? target : t;
+        ui.post(() -> liNativeBars(id, n, tg));
+      }
       }
       break;
     }
@@ -1836,9 +1850,12 @@ public class MainActivity extends Activity {
       java.util.List<JSONObject> tops = new java.util.ArrayList<>();
       // Live 5 Dec 02:28: LinkedIn rarely gives the reply count, only 3 threads were asked: every top-level comment
       // with an unknown count is asked too (known counts first), the shape that works is kept.
-      for (JSONObject c : got.values()) if (!c.optBoolean("isReply") && c.has("replyCount") && c.optLong("replyCount", 0) > have.getOrDefault(liIds(c.optString("commentId"), postId).get(0), 0)) tops.add(c);
-      for (JSONObject c : got.values()) if (!c.optBoolean("isReply") && !c.has("replyCount")) tops.add(c);
+      // Live 5 Dec 02:44: the counts LinkedIn gives here were mostly 0 while replies existed: every top-level
+      // comment is asked (those with a known higher count first).
+      for (JSONObject c : got.values()) if (!c.optBoolean("isReply") && c.optLong("replyCount", 0) > have.getOrDefault(liIds(c.optString("commentId"), postId).get(0), 0)) tops.add(c);
+      for (JSONObject c : got.values()) if (!c.optBoolean("isReply") && !tops.contains(c)) tops.add(c);
       String goodShape = null;
+      tops = new java.util.ArrayList<>(tops);
       for (JSONObject t : tops) {
         if (liStopRequested || threadsAsked >= 400) break;
         String cid = liIds(t.optString("commentId"), postId).get(0);
@@ -1873,7 +1890,8 @@ public class MainActivity extends Activity {
         }
         if (goodShape == null && threadsAsked >= 3) break;  // no shape works: stop asking
         final int n = got.size();
-        ui.post(() -> { if (linkedinStopButton != null) linkedinStopButton.setText(I18n.t(this, "li_stop_report") + " · " + n + (fr() ? " commentaires" : " comments")); });
+        final long tg2 = target;
+        ui.post(() -> liNativeBars(id, n, tg2));
       }
     }
     for (JSONObject c : got.values()) { c.remove("_thread"); c.remove("_urn"); }
@@ -1905,6 +1923,7 @@ public class MainActivity extends Activity {
     r.put("retrieved", list.length()); r.put("readOnPage", list.length()); r.put("topLevel", top); r.put("replies", rep);
     r.put("commentSource", "linkedin_app+page");
     JSONObject post = r.optJSONObject("post");
+    if (total[0] <= 0 && target > 0) total[0] = target;
     if (total[0] > 0) {
       r.put("displayedCount", total[0]);
       if (post != null && (post.isNull("commentCount") || !post.has("commentCount"))) { post.put("commentCount", total[0]); post.put("commentCountSource", "linkedin_api"); }
@@ -1916,6 +1935,19 @@ public class MainActivity extends Activity {
         r.put("complete", true); r.put("partial", false); r.remove("incompleteReasons"); r.remove("incompleteThreads"); r.put("note", JSONObject.NULL);
       }
     }
+  }
+
+  /**
+   * Live 5 Dec 02:46: while the app itself read the comments (several minutes), the bars stood still or were
+   * gone. They now follow this read: comments read / total shown on the post.
+   */
+  private void liNativeBars(String id, int read, long total) {
+    if (!id.equals(liProgressJob)) return;
+    liCommentsRead = read;
+    if (total > 0) liCommentsTotal = (int) total;
+    linkedinBusySince = System.currentTimeMillis();
+    liDrawCounts();
+    if (linkedinStopButton != null && !liStopRequested) { linkedinStopButton.setVisibility(View.VISIBLE); linkedinStopButton.setText(I18n.t(this, "li_stop_report") + " · " + read + (total > 0 ? " / " + total : "") + (fr() ? " commentaires" : " comments")); }
   }
 
   /** liGet that also says what went wrong: info[0] = HTTP status, info[1] = error or start of LinkedIn's answer. */
