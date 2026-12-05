@@ -1834,10 +1834,13 @@ public class MainActivity extends Activity {
       java.util.HashMap<String, Integer> have = new java.util.HashMap<>();
       for (JSONObject c : got.values()) if (c.optBoolean("isReply")) { java.util.List<String> pp = liIds(c.optString("parentId"), postId); if (!pp.isEmpty()) have.merge(pp.get(pp.size() - 1), 1, Integer::sum); }
       java.util.List<JSONObject> tops = new java.util.ArrayList<>();
-      for (JSONObject c : got.values()) if (!c.optBoolean("isReply") && c.optLong("replyCount", 0) > have.getOrDefault(liIds(c.optString("commentId"), postId).get(0), 0)) tops.add(c);
+      // Live 5 Dec 02:28: LinkedIn rarely gives the reply count, only 3 threads were asked: every top-level comment
+      // with an unknown count is asked too (known counts first), the shape that works is kept.
+      for (JSONObject c : got.values()) if (!c.optBoolean("isReply") && c.has("replyCount") && c.optLong("replyCount", 0) > have.getOrDefault(liIds(c.optString("commentId"), postId).get(0), 0)) tops.add(c);
+      for (JSONObject c : got.values()) if (!c.optBoolean("isReply") && !c.has("replyCount")) tops.add(c);
       String goodShape = null;
       for (JSONObject t : tops) {
-        if (liStopRequested || threadsAsked >= 80) break;
+        if (liStopRequested || threadsAsked >= 400) break;
         String cid = liIds(t.optString("commentId"), postId).get(0);
         String cUrn = "urn:li:comment:(activity:" + postId + "," + cid + ")";
         String[] shapes = goodShape != null ? new String[]{goodShape} : new String[]{
@@ -1849,11 +1852,14 @@ public class MainActivity extends Activity {
         for (String u : shapes) {
           String uu = goodShape != null ? u.replace("{C}", java.net.URLEncoder.encode(cUrn, "UTF-8")) : u;
           linkedinBusySince = System.currentTimeMillis();
-          Thread.sleep(1500 + (long) (Math.random() * 1500));
+          Thread.sleep(goodShape != null ? 700 + (long) (Math.random() * 800) : 1500 + (long) (Math.random() * 1500));
           String[] inf = new String[2];
           String rb = liGetVerbose(uu, h, agent, inf);
           int b3 = got.size();
+          java.util.HashSet<String> before3 = new java.util.HashSet<>(got.keySet());
           if (rb != null) try { liWalkComments(new JSONObject(rb), postId, got, total, 0); } catch (Exception ignored) {}
+          // Read through this comment's own thread: whatever is new and not the comment itself is its reply.
+          for (java.util.Map.Entry<String, JSONObject> en : got.entrySet()) if (!before3.contains(en.getKey()) && !en.getKey().equals(cid)) { JSONObject c = en.getValue(); if (!c.has("parentId")) c.put("parentId", t.optString("commentId")); c.put("isReply", true); }
           int add = got.size() - b3;
           if (replyProbes.length() < 6) replyProbes.put(new JSONObject().put("shape", uu.replace("https://www.linkedin.com", "").replaceAll("urn%3Ali%3A[^&]*", "…")).put("status", inf[0]).put("added", add).put("error", inf[1] == null ? JSONObject.NULL : inf[1].substring(0, Math.min(200, inf[1].length()))));
           if (add > 0) {

@@ -12,7 +12,7 @@
  */
 (function () {
   'use strict';
-  var VERSION = '2026.12.05-16';
+  var VERSION = '2026.12.05-17';
   if (window.__cmgLi && window.__cmgLi.version === VERSION) return;
 
   var env = { noLayout: !!window.__cmgLiNoLayout, delayScale: window.__cmgLiDelayScale == null ? 1 : window.__cmgLiDelayScale };
@@ -1421,6 +1421,33 @@
     var dc = dataCounts(o.postUrl || post.postUrl);
     if (post.repostCount == null && dc.numShares != null) { post.repostCount = dc.numShares; post.repostCountSource = 'page_data'; }
     if (post.reactionCount == null && dc.numLikes != null) post.reactionCount = dc.numLikes;
+    // Live 5 Dec 02:28: the bar [thumb] 5 024 [bubble] 223 [loop] 154 lies outside the element read as the post.
+    // From the text node showing the reaction total, anywhere before the comments, the next two bare numbers.
+    if ((post.commentCount == null || post.repostCount == null) && post.reactionCount != null) {
+      try {
+        var NUMB = /^\d[\d\s.,\u00a0\u202f]*[kK]?$/, wk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null), nd2, seq = [], anchorAt = -1, probe = [];
+        while ((nd2 = wk.nextNode()) && seq.length < 4000) {
+          var v2 = (nd2.nodeValue || '').trim();
+          if (!v2) continue;
+          var pe = nd2.parentElement;
+          if (pe && pe.closest && pe.closest('script,style,[role=dialog]')) continue;
+          seq.push({ n: nd2, v: v2 });
+          if (anchorAt < 0 && NUMB.test(v2) && parseCount(v2) === post.reactionCount) anchorAt = seq.length - 1;
+          if (anchorAt >= 0 && seq.length - anchorAt > 25) break;
+        }
+        if (anchorAt >= 0) {
+          var nums2 = [];
+          for (var si = anchorAt + 1; si < seq.length && si <= anchorAt + 12 && nums2.length < 2; si++) {
+            if (NUMB.test(seq[si].v)) nums2.push(parseCount(seq[si].v));
+            else if (seq[si].v.length > 30) break;  // a sentence: past the bar
+          }
+          if (nums2.length >= 1 && post.commentCount == null) { post.commentCount = nums2[0]; post.commentCountSource = 'icon_bar'; }
+          if (nums2.length >= 2 && post.repostCount == null) { post.repostCount = nums2[1]; post.repostCountSource = 'icon_bar'; }
+        }
+        for (var sj = Math.max(0, anchorAt < 0 ? 0 : anchorAt - 3); sj < seq.length && probe.length < 14; sj++) probe.push(seq[sj].v.slice(0, 24));
+        post.barProbe = { anchor: anchorAt, after: probe };
+      } catch (x) { post.barProbe = { error: String(x && x.message || x).slice(0, 80) }; }
+    }
     if (dc.reactionTypeCounts) post.reactionTypeCounts = dc.reactionTypeCounts;
     var focus = o.threadCommentId || o.threadAuthor ? { id: o.threadCommentId || '', author: o.threadAuthor || '' } : null;
     var opened = 'already_open';
