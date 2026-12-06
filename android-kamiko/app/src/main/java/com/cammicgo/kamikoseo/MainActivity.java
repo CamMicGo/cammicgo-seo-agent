@@ -1294,10 +1294,10 @@ public class MainActivity extends Activity {
         JSONObject opts = liOpts(job);
         try { opts.put("targetCommentId", commentId); } catch (Exception ignored) {}
         liLoad(id, postUrl, () -> liCommentsStep(id, "readComments", opts, 0, (r, err) -> {
-          if (r != null && r.optBoolean("targetFound")) liReactStep(id, commentId, reaction, "open", 0, null);
+          if (r != null && r.optBoolean("targetFound")) liReactViaApi(id, postUrl, commentId, reaction);
           else finishLinkedInJob(id, r, err == null ? "comment_target_not_found_after_expansion" : err);
         }));
-      } else liLoad(id, postUrl, () -> liReactStep(id, "", reaction, "open", 0, null));
+      } else liLoad(id, postUrl, () -> liReactViaApi(id, postUrl, "", reaction));
     } else if ("feed".equals(op)) {
       int limit = Math.min(50, Math.max(1, job.optInt("limit", 20)));
       liLoad(id, "https://www.linkedin.com/feed/", () -> extractLinkedInFeed(id, limit, 0, null, null));
@@ -1488,6 +1488,88 @@ public class MainActivity extends Activity {
    * the reaction in the bar, then cancels the touch (a cancel never counts as a tap, so it cannot remove the
    * reaction). Never clicks the main button when a reaction is already there. The result is checked on the page.
    */
+
+  /**
+   * Live 6 Dec: on the mobile post page the reaction bar never opened from a simulated finger (the button sits
+   * where a touch cannot reach it: same point before and after scrolling, nothing under it). The app now sends the
+   * reaction to LinkedIn itself with the session of the LinkedIn page, as its reads already do, then checks it on the
+   * reloaded page. Nothing is ever removed. When LinkedIn refuses, the on-page way is tried as before.
+   */
+  private void liReactViaApi(String id, String postUrl, String commentId, String reaction) {
+    if (linkedinWeb == null) { liReactFinish(id, null, "LinkedIn page unavailable"); return; }
+    final String agent = linkedinWeb.getSettings().getUserAgentString();
+    // The post's own activity id as the page knows it (a /posts/ link names the ugcPost, not always the activity).
+    linkedinWeb.evaluateJavascript("(function(){var h=document.documentElement.innerHTML;var m=h.match(/urn:li:activity:(\\d{15,22})/);return m?m[1]:'';})()", raw -> {
+      String pageAct = raw == null ? "" : raw.replace("\"", "").trim();
+      new Thread(() -> {
+        JSONObject out = new JSONObject();
+        JSONArray tries = new JSONArray();
+        boolean ok = false;
+        try {
+          java.util.LinkedHashSet<String> threads = new java.util.LinkedHashSet<>();
+          java.util.regex.Matcher m;
+          if (!commentId.isEmpty()) {
+            m = java.util.regex.Pattern.compile("(\\d{12,22})\\)?$").matcher(commentId);
+            java.util.regex.Matcher pa = java.util.regex.Pattern.compile("activity[:(,]+(\\d{12,22})").matcher(commentId);
+            String act = pa.find() ? pa.group(1) : pageAct;
+            if (m.find() && !act.isEmpty()) { threads.add("urn:li:comment:(urn:li:activity:" + act + "," + m.group(1) + ")"); threads.add("urn:li:comment:(activity:" + act + "," + m.group(1) + ")"); }
+          } else {
+            m = java.util.regex.Pattern.compile("(activity|ugcPost|share)[-:](\\d{12,22})").matcher(postUrl);
+            if (m.find()) threads.add("urn:li:" + m.group(1) + ":" + m.group(2));
+            if (!pageAct.isEmpty()) threads.add("urn:li:activity:" + pageAct);
+          }
+          String type = new JSONObject("{\"like\":\"LIKE\",\"celebrate\":\"PRAISE\",\"support\":\"APPRECIATION\",\"love\":\"EMPATHY\",\"insightful\":\"INTEREST\",\"funny\":\"ENTERTAINMENT\"}").optString(reaction, "LIKE");
+          String ck = CookieManager.getInstance().getCookie("https://www.linkedin.com/");
+          java.util.regex.Matcher jm = ck == null ? null : java.util.regex.Pattern.compile("JSESSIONID=\"?([^\";]+)").matcher(ck);
+          if (jm == null || !jm.find()) throw new Exception("no_session");
+          String csrf = jm.group(1);
+          for (String th : threads) {
+            for (int v = 0; v < 2 && !ok; v++) {
+              java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL("https://www.linkedin.com/voyager/api/voyagerSocialDashReactions?threadUrn=" + java.net.URLEncoder.encode(th, "UTF-8")).openConnection();
+              c.setConnectTimeout(15000); c.setReadTimeout(20000); c.setRequestMethod("POST"); c.setDoOutput(true); c.setInstanceFollowRedirects(false);
+              c.setRequestProperty("csrf-token", csrf); c.setRequestProperty("Cookie", ck);
+              c.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+              c.setRequestProperty("Accept", "application/vnd.linkedin.normalized+json+2.1");
+              if (v == 0) c.setRequestProperty("x-restli-protocol-version", "2.0.0");
+              if (!agent.isEmpty()) c.setRequestProperty("User-Agent", agent);
+              try (java.io.OutputStream os = c.getOutputStream()) { os.write(("{\"reactionType\":\"" + type + "\"}").getBytes("UTF-8")); }
+              int code = c.getResponseCode();
+              String body = "";
+              try (java.io.InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream()) { if (in != null) { byte[] b = new byte[300]; int n = in.read(b); if (n > 0) body = new String(b, 0, n, "UTF-8"); } } catch (Exception ignored) {}
+              c.disconnect();
+              tries.put(new JSONObject().put("thread", th.replaceAll("\\d{6}(\\d{4})", "…$1")).put("restli2", v == 0).put("status", code).put("body", body.length() > 160 ? body.substring(0, 160) : body));
+              if (code >= 200 && code < 300) ok = true;
+            }
+            if (ok) break;
+          }
+          out.put("api", tries).put("reactionType", type);
+        } catch (Throwable t) { try { out.put("apiError", String.valueOf(t)); out.put("api", tries); } catch (Exception ignored) {} }
+        final boolean done = ok;
+        ui.post(() -> {
+          if (!done) {
+            // LinkedIn refused: the on-page way as before; what LinkedIn answered stays in the result.
+            liReactApiTrace = out;
+            liReactStep(id, commentId, reaction, "open", 0, null);
+            return;
+          }
+          try { out.put("reacted", true).put("kind", reaction).put("verifiedBy", "linkedin_api"); } catch (Exception ignored) {}
+          // Shown on the page too: reload and look at the reaction button.
+          if (linkedinWeb != null) linkedinWeb.reload();
+          ui.postDelayed(() -> {
+            if (linkedinWeb == null) { finishLinkedInJob(id, out, null); return; }
+            String js = "(" + LI_REACT_JS + ")(" + JSONObject.quote(commentId) + "," + JSONObject.quote(reaction) + ",\"check\")";
+            linkedinWeb.evaluateJavascript(js, raw2 -> {
+              try { JSONObject r = new JSONObject(new JSONArray("[" + raw2 + "]").getString(0)); out.put("pageCheck", r); if (r.optBoolean("verified")) out.put("verified", true); } catch (Exception ignored) {}
+              finishLinkedInJob(id, out, null);
+            });
+          }, 5000);
+        });
+      }, "li-react").start();
+    });
+  }
+
+  private JSONObject liReactApiTrace = null;
+
   private long liReactDown = 0;
 
   private void liReactTouch(int action, float x, float y) {
@@ -1503,7 +1585,11 @@ public class MainActivity extends Activity {
 
   private void liReactRelease() { if (liReactDown != 0) liReactTouch(android.view.MotionEvent.ACTION_CANCEL, 0, 0); }
 
-  private void liReactFinish(String id, JSONObject r, String err) { liReactRelease(); finishLinkedInJob(id, r, err); }
+  private void liReactFinish(String id, JSONObject r, String err) {
+    liReactRelease();
+    if (liReactApiTrace != null) { try { if (r == null) r = new JSONObject(); r.put("apiTried", liReactApiTrace); } catch (Exception ignored) {} liReactApiTrace = null; }
+    finishLinkedInJob(id, r, err);
+  }
 
   private void liReactStep(String id, String commentId, String reaction, String step, int n, JSONObject last) {
     if (linkedinWeb == null) { liReactFinish(id, last, "LinkedIn page unavailable"); return; }
